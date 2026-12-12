@@ -9,6 +9,11 @@ internal static class SqlOSResourceEntitySynchronizer
 {
     public static void Sync(DbContext context)
     {
+        if (context.Model.FindEntityType(typeof(SqlOSFgaResource)) == null)
+        {
+            return;
+        }
+
         var changes = GetResourceEntityChanges(context);
         if (changes.Count == 0)
         {
@@ -27,6 +32,11 @@ internal static class SqlOSResourceEntitySynchronizer
 
     public static async Task SyncAsync(DbContext context, CancellationToken cancellationToken)
     {
+        if (context.Model.FindEntityType(typeof(SqlOSFgaResource)) == null)
+        {
+            return;
+        }
+
         var changes = GetResourceEntityChanges(context);
         if (changes.Count == 0)
         {

@@ -38,6 +38,32 @@ builder.AddSqlOS<AppDbContext>(
 
 Single-application mode creates one first-party PKCE client and keeps CIMD, DCR, resource indicators, and multi-application policy out of the starting path.
 
+## AuthN-only mode (external authorization)
+
+SqlOS enables its embedded fine-grained authorization runtime by default (`options.Fga.Enabled = true`). When your application delegates authorization to an external engine (for example AmbitDB, OpenFGA, or custom application RBAC), disable FGA with a single flag in `AddSqlOS`:
+
+```csharp
+builder.AddSqlOS<AppDbContext>(
+    db => db.UseNpgsql(connectionString),
+    options =>
+    {
+        options.Fga.Enabled = false;
+        options.UseSingleApplication("Main Web App", app =>
+        {
+            app.Origin = "https://app.example.com";
+            app.Api = "/api";
+        });
+    });
+```
+
+Keep `AppDbContext : SqlOSDbContext<AppDbContext>` (or `modelBuilder.UseSqlOS(...)`) unchanged. Setting `options.Fga.Enabled = false`:
+
+- excludes every `SqlOSFga*` and `SqlOSFgaPage_*` entity from EF Core models and migrations, and skips FGA schema and SQL function bootstrap;
+- skips FGA DI service registration (`ISqlOSFgaAuthService`, `ISqlOSFgaSubjectService`, `SqlOSCustomRoleService`) and `SaveChanges` resource/page-order synchronization;
+- keeps the complete AuthServer active — OIDC/PKCE, SAML SSO, SCIM user provisioning, organizations, memberships, sessions, MFA, transactional email, and audit logs;
+- runs machine clients (`SeedMachineClient`, `SqlOSMachineClientAdminService`, OAuth `client_credentials`, and immediate database-clock revocation) purely on `SqlOSClientApplications` and `SqlOSClientCredentials` without touching any `SqlOSFga*` table;
+- hides FGA navigation in `/sqlos` and omits `/sqlos/admin/fga/*` routes (`404`) so operators get a dedicated Identity & AuthN console.
+
 ## Reproducible multi-application access
 
 Multi-application hosts can keep access policy beside each client seed. When `AccessMode` is omitted, new clients default to `all_organizations` and existing seeded clients retain their stored mode. Declare it explicitly whenever you add keyed assignments.
@@ -217,7 +243,7 @@ SqlOS runs its own SQL scripts on startup. Your EF migrations **do not** own Sql
 | --- | --- |
 | `/sqlos` | Dashboard shell |
 | `/sqlos/admin/auth` | Auth admin UI |
-| `/sqlos/admin/fga` | FGA admin UI |
+| `/sqlos/admin/fga` | FGA admin UI (when `options.Fga.Enabled` is `true`, the default) |
 | `/sqlos/auth/*` | OAuth and hosted AuthPage |
 
 ## Next steps

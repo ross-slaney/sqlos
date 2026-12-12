@@ -83,7 +83,10 @@ internal sealed class SqlOSPipelineStartupFilter : IStartupFilter
             environment,
             hostOptions.Dashboard,
             hostOptions.AuthServer.EnableScim);
-        app.UseMiddleware<SqlOSFgaDashboardMiddleware>($"{prefix}/admin/fga", environment, hostOptions.Dashboard);
+        if (hostOptions.Fga.Enabled)
+        {
+            app.UseMiddleware<SqlOSFgaDashboardMiddleware>($"{prefix}/admin/fga", environment, hostOptions.Dashboard);
+        }
 
         var mappingState = services.GetService<SqlOSEndpointMappingState>();
         if (mappingState == null)

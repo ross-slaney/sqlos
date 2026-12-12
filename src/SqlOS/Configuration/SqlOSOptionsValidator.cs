@@ -1,4 +1,5 @@
 using SqlOS.AuthServer.Configuration;
+using SqlOS.AuthServer.Contracts;
 using SqlOS.Calendar.Configuration;
 using SqlOS.Email.Configuration;
 using SqlOS.Fga;
@@ -58,15 +59,44 @@ internal static class SqlOSOptionsValidator
 
         ValidateDashboardLoginThrottlingOptions(options.Dashboard.LoginThrottling, errors);
         ValidateBrowserSecurityOptions(options.BrowserSecurity, errors);
-        if (options.Fga.MaxResourceHierarchyDepth <= 0)
+        if (options.Fga.Enabled)
         {
-            errors.Add("Fga.MaxResourceHierarchyDepth must be greater than zero.");
+            if (options.Fga.MaxResourceHierarchyDepth <= 0)
+            {
+                errors.Add("Fga.MaxResourceHierarchyDepth must be greater than zero.");
+            }
+            else if (options.Fga.MaxResourceHierarchyDepth > SqlOSFgaHierarchyDepth.SqlServerRecursiveCteMaximum)
+            {
+                errors.Add(
+                    $"Fga.MaxResourceHierarchyDepth cannot exceed {SqlOSFgaHierarchyDepth.SqlServerRecursiveCteMaximum}, "
+                    + "the SQL Server recursive CTE limit used by FGA list authorization.");
+            }
         }
-        else if (options.Fga.MaxResourceHierarchyDepth > SqlOSFgaHierarchyDepth.SqlServerRecursiveCteMaximum)
+        else
         {
-            errors.Add(
-                $"Fga.MaxResourceHierarchyDepth cannot exceed {SqlOSFgaHierarchyDepth.SqlServerRecursiveCteMaximum}, "
-                + "the SQL Server recursive CTE limit used by FGA list authorization.");
+            if (options.Fga.StartupSeedData != null)
+            {
+                errors.Add("Fga.Seed cannot be configured when Fga.Enabled is false.");
+            }
+
+            if (options.AuthServer.ClientSeeds.Any(seed => seed.MachineClient?.Grants.Count > 0))
+            {
+                errors.Add("Machine-client FGA grants cannot be configured when Fga.Enabled is false.");
+            }
+
+            if (options.AuthServer.ClientSeeds
+                .SelectMany(seed => seed.Assignments)
+                .Any(assignment => assignment.PrincipalType is SqlOSApplicationAssignmentPrincipalTypes.Group
+                    or SqlOSApplicationAssignmentPrincipalTypes.Agent))
+            {
+                errors.Add("Application access assignments for FGA groups or agents require Fga.Enabled = true.");
+            }
+
+            if (options.AuthServer.ScimConnectionSeeds
+                .Any(seed => !string.IsNullOrWhiteSpace(seed.GrantBoundaryResourceId) || seed.GroupMappings.Count > 0))
+            {
+                errors.Add("SCIM FGA grant boundaries and group mappings require Fga.Enabled = true.");
+            }
         }
 
         var issuer = ValidateAbsoluteUri(options.AuthServer.Issuer, "AuthServer.Issuer", errors);

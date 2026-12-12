@@ -1193,7 +1193,8 @@ public sealed partial class SqlOSAdminService
         var oidcConnections = await _context.Set<SqlOSOidcConnection>().CountAsync(cancellationToken);
         var clients = await _context.Set<SqlOSClientApplication>().CountAsync(cancellationToken);
         var eventsCount = await _context.Set<SqlOSAuditEvent>().CountAsync(cancellationToken);
-        return new { users, organizations = orgs, sessions, ssoConnections = connections, oidcConnections, clients, auditEvents = eventsCount };
+        var fgaEnabled = SqlOSModelContext.IsRuntimeFgaEnabled(_context);
+        return new { users, organizations = orgs, sessions, ssoConnections = connections, oidcConnections, clients, auditEvents = eventsCount, fgaEnabled };
     }
 
     public async Task<object> GetUserAsync(string userId, CancellationToken cancellationToken = default)
@@ -2695,7 +2696,9 @@ public sealed partial class SqlOSAdminService
         string? userId,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(assignment.PrincipalId))
+        if (string.IsNullOrWhiteSpace(userId)
+            || string.IsNullOrWhiteSpace(assignment.PrincipalId)
+            || !SqlOSModelContext.IsRuntimeFgaEnabled(_context))
         {
             return false;
         }

@@ -15,6 +15,10 @@
     const clientOnboardingDocsUrl = "https://sqlos.dev/docs/authserver/preregistration-vs-cimd-vs-dcr";
     const dashboardCapabilities = window.__SQL_OS_CAPABILITIES__ || {};
     const scimEnabled = dashboardCapabilities.scimEnabled === true;
+    const fgaEnabled = dashboardCapabilities.fgaEnabled !== false;
+    if (!fgaEnabled) {
+        document.getElementById("nav-group-fga")?.setAttribute("hidden", "");
+    }
 
     const content = document.getElementById("content");
     const pageEyebrow = document.getElementById("page-eyebrow");
@@ -82,7 +86,12 @@
         users: { title: "Users", description: "Create users and bootstrap password credentials." },
         memberships: { title: "Memberships", description: "Assign users to organizations and manage roles." },
         clients: { title: "Applications", description: "Manage owned apps, client metadata, access assignments, and lifecycle actions." },
-        "machine-clients": { title: "Machine Clients", description: "Provision OAuth client credentials and FGA service accounts as one operational identity." },
+        "machine-clients": {
+            title: "Machine Clients",
+            description: fgaEnabled
+                ? "Provision OAuth client credentials and FGA service accounts as one operational identity."
+                : "Provision OAuth client credentials for machine-to-machine workloads."
+        },
         oidc: { title: "Social Login", description: "Configure Google, Microsoft, Apple, GitHub, and custom providers for authserver-owned social login." },
         scopes: { title: "Scope display names", description: "Human-readable names and descriptions the consent screen shows for OAuth scopes. Unmapped scopes fall back to the raw scope string." },
         security: { title: "Security", description: "Tune refresh, idle, and absolute session lifetimes." },
@@ -627,7 +636,7 @@
             };
         }
 
-        if (segments[1] === "fga") {
+        if (fgaEnabled && segments[1] === "fga") {
             const view = fgaViews[segments[2]] ? segments[2] : "resources";
             const detailId = fgaDetailViews.has(view) && segments[3]
                 ? decodeRouteSegment(segments[3])
@@ -1540,14 +1549,16 @@
         setHeader(
             "Dashboard",
             "SqlOS Dashboard",
-            "One control plane for auth server operations and fine-grained authorization. Use real page routes in the sidebar to move between areas."
+            fgaEnabled
+                ? "One control plane for auth server operations and fine-grained authorization. Use real page routes in the sidebar to move between areas."
+                : "Embedded control plane for authentication, organizations, sessions, OAuth and machine clients, and operational email."
         );
 
         renderLoading("Loading dashboard overview...");
 
         const [authStats, fgaStats] = await Promise.all([
             fetchJson(`${authApiBasePath}/stats`),
-            fetchJson(`${fgaApiBasePath}/stats`)
+            fgaEnabled ? fetchJson(`${fgaApiBasePath}/stats`) : Promise.resolve(null)
         ]);
 
         content.innerHTML = `
@@ -1561,7 +1572,7 @@
                     { key: "sessions", label: "Sessions" },
                     { key: "auditEvents", label: "Audit Events" }
                 ])}
-                ${renderStatsGroup("Fine-Grained Auth", fgaStats, [
+                ${fgaEnabled ? renderStatsGroup("Fine-Grained Auth", fgaStats, [
                     { key: "resources", label: "Resources" },
                     { key: "subjects", label: "Subjects" },
                     { key: "users", label: "Users" },
@@ -1571,7 +1582,7 @@
                     { key: "grants", label: "Grants" },
                     { key: "roles", label: "Roles" },
                     { key: "permissions", label: "Permissions" }
-                ])}
+                ]) : ""}
                 <section class="card">
                     <h2>Auth Server</h2>
                     <p>Use the direct routes for organizations, clients, sessions, and security settings.</p>
@@ -1584,7 +1595,7 @@
                         ${quickLink("auth-authpage", "Auth Page")}
                     </div>
                 </section>
-                <section class="card">
+                ${fgaEnabled ? `<section class="card">
                     <h2>Fine-Grained Auth</h2>
                     <p>Open the authorization graph areas through the same shell.</p>
                     <div class="link-list">
@@ -1593,7 +1604,7 @@
                         ${quickLink("fga-roles", "Roles")}
                         ${quickLink("fga-access-tester", "Access Tester")}
                     </div>
-                </section>
+                </section>` : ""}
                 <section class="card">
                     <h2>Communications</h2>
                     <p>Manage operational email templates and inspect delivery history.</p>
@@ -2150,8 +2161,8 @@
                             <p>Create an organization-scoped SCIM endpoint and initial bearer token in one step. Copy the returned setup values directly into your identity provider.</p>
                             <form id="create-scim-connection-form">
                                 <input name="displayName" placeholder="Display name" value="${esc(organization.name)} SCIM" required>
-                                <input name="grantBoundaryResourceId" placeholder="Grant boundary: this organization's root FGA resource ID">
-                                <p class="muted" style="margin-top:-4px;font-size:12px;line-height:1.5;">Group mappings can grant roles only on the grant boundary resource or its descendants in the FGA tree. Leave it empty to sync users and groups without mapped grants.</p>
+                                ${fgaEnabled ? `<input name="grantBoundaryResourceId" placeholder="Grant boundary: this organization's root FGA resource ID">
+                                <p class="muted" style="margin-top:-4px;font-size:12px;line-height:1.5;">Group mappings can grant roles only on the grant boundary resource or its descendants in the FGA tree. Leave it empty to sync users and groups without mapped grants.</p>` : ""}
                                 <label class="checkbox-row"><input name="enabled" type="checkbox" checked> Connection is enabled</label>
                                 <button type="submit">Create connection</button>
                             </form>
@@ -2196,7 +2207,7 @@
                                 </div>
                                 ${renderMetadataRows([
                                     { label: "Connection ID", value: item.connection.id },
-                                    { label: "Grant boundary", html: renderScimGrantBoundary(item.connection.grantBoundary) },
+                                    ...(fgaEnabled ? [{ label: "Grant boundary", html: renderScimGrantBoundary(item.connection.grantBoundary) }] : []),
                                     { label: "Source", value: item.connection.source || "dashboard" },
                                     { label: "Configuration owner", value: item.connection.ownership?.owner || item.connection.source || "dashboard" },
                                     { label: "Source key", value: item.connection.ownership?.sourceKey },
@@ -2208,7 +2219,7 @@
                                     { label: "Token last used", value: formatDate(item.connection.tokenLastUsedAt) },
                                     { label: "Last sync", value: formatDate(item.connection.lastSyncAt) }
                                 ])}
-                                ${renderScimGrantBoundaryCallout(item.connection)}
+                                ${fgaEnabled ? renderScimGrantBoundaryCallout(item.connection) : ""}
                                 ${item.connection.source === "seeded" ? `
                                     <div class="callout">
                                         <strong>Code owned.</strong>
@@ -2222,8 +2233,8 @@
                                 ` : `
                                     <form id="update-scim-connection-${esc(item.connection.id)}" class="nested-form">
                                         <input name="displayName" placeholder="Display name" value="${esc(item.connection.displayName)}" required>
-                                        <input name="grantBoundaryResourceId" placeholder="Grant boundary: this organization's root FGA resource ID" value="${esc(item.connection.grantBoundaryResourceId || "")}" ${item.connection.grantBoundaryResourceId ? "required" : ""}>
-                                        <p class="muted" style="margin-top:-4px;font-size:12px;line-height:1.5;">Changing the boundary immediately revokes managed grants outside it. It can be moved but not removed here; disable mappings or the connection to stop mapped grants.</p>
+                                        ${fgaEnabled ? `<input name="grantBoundaryResourceId" placeholder="Grant boundary: this organization's root FGA resource ID" value="${esc(item.connection.grantBoundaryResourceId || "")}" ${item.connection.grantBoundaryResourceId ? "required" : ""}>
+                                        <p class="muted" style="margin-top:-4px;font-size:12px;line-height:1.5;">Changing the boundary immediately revokes managed grants outside it. It can be moved but not removed here; disable mappings or the connection to stop mapped grants.</p>` : ""}
                                         <label class="checkbox-row"><input name="enabled" type="checkbox" ${item.connection.isEnabled ? "checked" : ""}> Connection is enabled</label>
                                         <button type="submit">Save connection</button>
                                     </form>
@@ -2234,7 +2245,7 @@
                                             : `<button type="button" class="js-enable-scim-connection" data-id="${esc(item.connection.id)}">Enable</button>`}
                                     </div>
                                 `}
-                                <details class="client-explainer" open>
+                                ${fgaEnabled ? `<details class="client-explainer" open>
                                     <summary>Group mapping rules</summary>
                                     ${item.connection.grantBoundary?.status === "configured"
                                         ? `<p class="muted" style="font-size:12px;line-height:1.5;">Mapped resources must be <span class="inline-code">${esc(item.connection.grantBoundaryResourceId)}</span> or one of its descendants in the FGA tree. A matching ID prefix is not enough. Templates are checked every time a group is pushed.</p>`
@@ -2263,7 +2274,7 @@
                                         )}
                                         ${renderLoadMoreButton(`scim-mappings-more-${item.connection.id}`, !!item.mappings?.hasNextPage)}
                                     </div>
-                                </details>
+                                </details>` : ""}
                                 <details class="client-explainer">
                                     <summary>Recent sync events</summary>
                                     <div id="scim-sync-events-${esc(item.connection.id)}">
@@ -3582,10 +3593,10 @@
                                         <select name="principalType">
                                             <option value="organization">Organization</option>
                                             <option value="user">User</option>
-                                            <option value="group">Group</option>
+                                            ${fgaEnabled ? '<option value="group">Group</option>' : ""}
                                             <option value="role">Role</option>
                                             <option value="service_account">Service account</option>
-                                            <option value="agent">Agent</option>
+                                            ${fgaEnabled ? '<option value="agent">Agent</option>' : ""}
                                         </select>
                                         <input name="organizationId" placeholder="Organization ID">
                                         <input name="principalId" placeholder="User or group ID">
@@ -4025,7 +4036,7 @@
             <div class="panel-grid">
                 <section class="panel">
                     <h2>Create machine client</h2>
-                    <p>Creates the confidential OAuth client, FGA subject, credential hash, and initial grant atomically.</p>
+                    <p>${fgaEnabled ? "Creates the confidential OAuth client, FGA subject, credential hash, and initial grant atomically." : "Creates the confidential OAuth client and credential hash atomically."}</p>
                     <form id="machine-client-form">
                         <input name="clientId" maxlength="200" placeholder="nightly-worker" required>
                         <input name="displayName" maxlength="200" placeholder="Nightly worker" required>
@@ -4045,8 +4056,7 @@
                             itemLabel: org => org.name
                         })}
                         <input name="expiresAt" type="datetime-local" placeholder="Expiry (optional)">
-                        <input name="resourceId" placeholder="Initial FGA resource ID (optional)">
-                        <input name="roleId" placeholder="Initial FGA role ID (optional)">
+                        ${fgaEnabled ? '<input name="resourceId" placeholder="Initial FGA resource ID (optional)">\n                        <input name="roleId" placeholder="Initial FGA role ID (optional)">' : ""}
                         <button type="submit">Create and reveal secret once</button>
                     </form>
                 </section>
@@ -4065,15 +4075,15 @@
                     <h2>Operational identities</h2>
                     <div id="machine-clients-pagination-top">${renderPagination(pager, machines)}</div>
                 </div>
-                ${machineRows.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Client / audience</th><th>Status</th><th>Ownership</th><th>Grants</th><th>Last use</th><th>Actions</th></tr></thead><tbody>${machineRows.map(machine => `<tr>
+                ${machineRows.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Client / audience</th><th>Status</th><th>Ownership</th>${fgaEnabled ? "<th>Grants</th>" : ""}<th>Last use</th><th>Actions</th></tr></thead><tbody>${machineRows.map(machine => `<tr>
                     <td>${esc(machine.displayName)}</td>
                     <td><code>${esc(machine.clientId)}</code><br><small>${esc(machine.audience)}</small></td>
                     <td>${machine.emergencyDisabled ? '<span class="status warning">Emergency disabled</span>' : machine.ready ? '<span class="status active">Ready</span>' : '<span class="status inactive">Unavailable</span>'}</td>
                     <td>${esc(machine.configurationOwner)}${machine.configurationSourceKey ? `<br><small>${esc(machine.configurationSourceKey)}</small>` : ""}${machine.configurationOrphanedAt ? '<br><span class="status warning">Orphaned</span>' : ""}${machine.ownership && !machine.ownership.isEditable ? '<br><small>Change seed in source control</small>' : ""}</td>
-                    <td>${esc(machine.grantCount)}</td><td>${machine.lastUsedAt ? esc(formatDate(machine.lastUsedAt)) : "Never"}</td>
+                    ${fgaEnabled ? `<td>${esc(machine.grantCount)}</td>` : ""}<td>${machine.lastUsedAt ? esc(formatDate(machine.lastUsedAt)) : "Never"}</td>
                     <td><button type="button" data-machine-test="${esc(machine.clientId)}" data-resource="${esc(machine.audience)}" data-scopes="${esc(machine.scopes.join(" "))}">Test</button> ${machine.configurationOwner === "dashboard" ? `<button type="button" data-machine-rotate="${esc(machine.clientId)}">Rotate</button> <button type="button" data-machine-revoke="${esc(machine.clientId)}">Revoke</button>` : machine.emergencyDisabled ? `<button type="button" data-machine-emergency-enable="${esc(machine.clientId)}">Re-enable</button>` : `<button type="button" data-machine-emergency-disable="${esc(machine.clientId)}">Emergency disable</button>`}</td>
                 </tr>`).join("")}</tbody></table></div>` : "<p>No machine clients yet.</p>"}
-                <p><a href="${esc(pathForRoute("fga-service-accounts"))}" data-dashboard-route="fga-service-accounts">Inspect service-account subjects and grant paths in FGA</a></p>
+                ${fgaEnabled ? `<p><a href="${esc(pathForRoute("fga-service-accounts"))}" data-dashboard-route="fga-service-accounts">Inspect service-account subjects and grant paths in FGA</a></p>` : ""}
             </section>`;
 
         bindRemotePicker({

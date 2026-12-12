@@ -9,6 +9,13 @@ namespace SqlOS.Fga.Configuration;
 /// </summary>
 public class SqlOSFgaOptions
 {
+    /// <summary>
+    /// Gets or sets whether SqlOS Fine-Grained Authorization (FGA) is enabled. Defaults to
+    /// <see langword="true"/>. When <see langword="false"/>, SqlOS runs as a pure identity and
+    /// authentication server: zero <c>SqlOSFga*</c> tables, functions, page-order tables, FGA DI
+    /// services, or FGA dashboard views are registered or created.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
     public string Schema { get; set; } = "dbo";
     public string RootResourceId { get; set; } = "root";
     public string RootResourceName { get; set; } = "Root";

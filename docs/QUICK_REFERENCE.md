@@ -20,13 +20,13 @@ Both use the same users, sessions, organizations, FGA services, and dashboard. A
 Use .NET 10, EF Core 10, and an accessible SQL Server or PostgreSQL database. The currently published package version is:
 
 ```bash
-dotnet add package SqlOS --version 11.5.1
+dotnet add package SqlOS --version 11.6.0
 ```
 
 Optional package for the custom-login examples:
 
 ```bash
-npm install @sqlos/headless@11.5.1
+npm install @sqlos/headless@11.6.0
 ```
 
 This is a complete `Program.cs`. Supply `ConnectionStrings:DefaultConnection` through user secrets or your deployment configuration, then run on `http://localhost:5050` in Development. Use an HTTPS origin in production.
@@ -84,7 +84,9 @@ Run it and `curl -i http://localhost:5050/api/me` returns `401` with a Bearer ch
 | `AllowedScopes` | The derived client's scope allowlist and advertised resource scopes. This does not grant a user any FGA permission. |
 | `EnablePasswordSignup`, `EnabledCredentialTypes` | Configure which sign-in/signup options appear. Enabling email or phone flows also requires their delivery configuration. |
 
-SqlOS creates and upgrades its own tables at startup. Your EF migrations own your application's tables. The dashboard at `/sqlos` is available without login only in Development by default; outside Development it returns `404` until you configure operator access. For password-protected access, assign `options.Dashboard.AuthMode = SqlOSDashboardAuthMode.Password` and resolve `options.Dashboard.Password` from your secret store. See [dashboard configuration](https://sqlos.dev/docs/reference/hosting-api).
+SqlOS creates and upgrades its own tables at startup. Your EF migrations own your application's tables. When your application delegates authorization to an external engine (for example AmbitDB, OpenFGA, or custom application RBAC), set `options.Fga.Enabled = false` inside `AddSqlOS`: `SqlOSDbContext<TContext>` and `modelBuilder.UseSqlOS(...)` automatically exclude all `SqlOSFga*` and `SqlOSFgaPage_*` tables, SQL functions, FGA services, and `/sqlos/admin/fga` routes while keeping the complete AuthServer, machine clients (`client_credentials`), transactional email, audit logs, and `/sqlos` Identity & AuthN dashboard active.
+
+The dashboard at `/sqlos` is available without login only in Development by default; outside Development it returns `404` until you configure operator access. For password-protected access, assign `options.Dashboard.AuthMode = SqlOSDashboardAuthMode.Password` and resolve `options.Dashboard.Password` from your secret store. See [dashboard configuration](https://sqlos.dev/docs/reference/hosting-api).
 
 ### How the surfaces are protected
 

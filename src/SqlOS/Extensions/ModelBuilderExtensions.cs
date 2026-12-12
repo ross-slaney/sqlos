@@ -15,10 +15,17 @@ public static class ModelBuilderExtensions
     /// </summary>
     public static ModelBuilder UseSqlOS(this ModelBuilder modelBuilder, Type? contextType = null, string? providerName = null)
     {
-        SqlOSAuthServerModelConfiguration.Configure(modelBuilder, new SqlOSAuthServerOptions(), providerName);
-        SqlOSEmailModelConfiguration.Configure(modelBuilder, new SqlOSAuthServerOptions().Schema, providerName);
-        SqlOSCalendarModelConfiguration.Configure(modelBuilder, new SqlOSAuthServerOptions().Schema);
-        SqlOSFgaModelConfiguration.Configure(modelBuilder, new SqlOSFgaOptions(), contextType);
+        var activeOptions = SqlOSModelContext.CurrentOptions;
+        var authOptions = activeOptions?.AuthServer ?? new SqlOSAuthServerOptions();
+        var fgaOptions = activeOptions?.Fga ?? new SqlOSFgaOptions();
+
+        SqlOSAuthServerModelConfiguration.Configure(modelBuilder, authOptions, providerName);
+        SqlOSEmailModelConfiguration.Configure(modelBuilder, authOptions.Schema, providerName);
+        SqlOSCalendarModelConfiguration.Configure(modelBuilder, authOptions.Schema);
+        if (fgaOptions.Enabled)
+        {
+            SqlOSFgaModelConfiguration.Configure(modelBuilder, fgaOptions, contextType);
+        }
         if (SqlOSDatabase.IsPostgreSql(providerName))
         {
             SqlOSDatabase.EnablePostgreSqlTimestampCompatibility();

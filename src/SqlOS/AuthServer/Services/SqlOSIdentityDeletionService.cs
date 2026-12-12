@@ -71,6 +71,39 @@ public sealed class SqlOSIdentityDeletionService(ISqlOSAuthServerDbContext conte
             foreach (var client in await context.Set<SqlOSClientApplication>().Where(x => clientIds.Contains(x.ClientId)).ToListAsync(cancellationToken))
             { client.IsActive = false; client.DisabledAt = now; client.DisabledReason = "organization_deleted"; }
         }
+        else
+        {
+            var candidates = await context.Set<SqlOSClientApplication>()
+                .Where(x => x.MetadataJson != null && x.MetadataJson.Contains(SqlOSMachineClientAdminService.AuthOnlyMachineClientMarker))
+                .ToListAsync(cancellationToken);
+            var matching = candidates
+                .Where(x => string.Equals(SqlOSMachineClientAdminService.ReadAuthOnlyMetadata(x.MetadataJson).OrganizationId, organizationId, StringComparison.Ordinal))
+                .ToList();
+            if (matching.Count > 0)
+            {
+                var ended = await SqlOSDatabase.UtcNowAsync(context.Database, cancellationToken);
+                var appIds = matching.Select(x => x.Id).ToList();
+                var credentials = await context.Set<SqlOSClientCredential>()
+                    .Where(x => appIds.Contains(x.ClientApplicationId) && x.RevokedAt == null)
+                    .ToListAsync(cancellationToken);
+                foreach (var credential in credentials)
+                {
+                    credential.RevokedAt = ended;
+                }
+
+                foreach (var client in matching)
+                {
+                    var metadata = SqlOSMachineClientAdminService.ReadAuthOnlyMetadata(client.MetadataJson);
+                    client.IsActive = false;
+                    client.DisabledAt = now;
+                    client.DisabledReason = "organization_deleted";
+                    client.MetadataJson = SqlOSMachineClientAdminService.WriteAuthOnlyMetadata(
+                        metadata.OrganizationId,
+                        ended,
+                        metadata.ConfigurationFingerprint);
+                }
+            }
+        }
         foreach (var membership in await context.Set<SqlOSMembership>().Where(x => x.OrganizationId == organizationId).ToListAsync(cancellationToken))
             membership.IsActive = false;
         foreach (var connection in await context.Set<SqlOSSsoConnection>().Where(x => x.OrganizationId == organizationId).ToListAsync(cancellationToken))

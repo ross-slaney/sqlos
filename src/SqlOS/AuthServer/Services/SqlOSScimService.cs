@@ -227,7 +227,7 @@ internal sealed class SqlOSScimService
             .Where(x => x.OrganizationId == connection.OrganizationId && userIds.Contains(x.UserId))
             .ToDictionaryAsync(x => x.UserId, x => x.IsActive, cancellationToken);
         var groupsBySubject = new Dictionary<string, IReadOnlyList<SqlOSScimExternalId>>(StringComparer.Ordinal);
-        if (selection.Includes("groups"))
+        if (selection.Includes("groups") && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
         {
             var subjectIds = pageLinks
                 .Select(link => link.FgaSubjectId)
@@ -448,6 +448,10 @@ internal sealed class SqlOSScimService
             .Take(take)
             .ToListAsync(cancellationToken);
         var groupIds = pageLinks.Select(link => link.EntityId).ToList();
+        if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+        {
+            return ListResponse([], 0, resolvedStart);
+        }
         var groups = await _context.Set<SqlOSFgaUserGroup>()
             .AsNoTracking()
             .Where(group => groupIds.Contains(group.Id))
@@ -498,12 +502,14 @@ internal sealed class SqlOSScimService
         string? attributes = null,
         string? excludedAttributes = null,
         CancellationToken cancellationToken = default)
-        => await ToScimGroupAsync(
-            connection,
-            await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken),
-            attributes,
-            excludedAttributes,
-            cancellationToken);
+        => !SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context)
+            ? throw new SqlOSScimException(StatusCodes.Status501NotImplemented, "SCIM group provisioning requires Fga.Enabled = true.")
+            : await ToScimGroupAsync(
+                connection,
+                await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken),
+                attributes,
+                excludedAttributes,
+                cancellationToken);
 
     public Task<JsonObject> CreateGroupAsync(
         SqlOSScimConnection connection,
@@ -513,6 +519,7 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken = default)
         => RunProjectedAtomicAsync(attributes, excludedAttributes, async () =>
         {
+            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
             var request = ParseGroup(payload);
             var existing = await FindGroupLinkAsync(connection.Id, request.DisplayName, request.ExternalId, cancellationToken);
@@ -541,6 +548,7 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken = default)
         => RunProjectedAtomicAsync(attributes, excludedAttributes, async () =>
         {
+            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
             var link = await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken);
             return await WriteGroupCoreAsync(connection, link, ParseGroup(payload), payload, createdResource: false, includeResponseResource: true, attributes, excludedAttributes, cancellationToken);
@@ -549,6 +557,7 @@ internal sealed class SqlOSScimService
     public async Task<JsonObject> UpsertGroupAsync(SqlOSScimConnection connection, JsonObject payload, bool replace, CancellationToken cancellationToken = default)
         => await RunAtomicAsync(async () =>
         {
+            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
             var request = ParseGroup(payload, validateSchemas: false);
             var routeId = ReadString(payload, "id");
@@ -567,6 +576,7 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken = default)
         => RunProjectedAtomicAsync(attributes, excludedAttributes, async () =>
         {
+            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
             var link = await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken);
             var state = new ScimGroupState
@@ -589,6 +599,7 @@ internal sealed class SqlOSScimService
         => RunAtomicAsync(async () =>
         {
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
+            RequireFgaForScimGroups();
             var link = await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken);
             var group = await _context.Set<SqlOSFgaUserGroup>().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
             if (group != null)
@@ -1250,7 +1261,15 @@ internal sealed class SqlOSScimService
         membership.IsActive = active;
     }
 
-    private async Task<string> EnsureFgaUserAsync(
+    private void RequireFgaForScimGroups()
+    {
+        if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+        {
+            throw new SqlOSScimException(StatusCodes.Status501NotImplemented, "SCIM group provisioning requires Fga.Enabled = true.");
+        }
+    }
+
+    private async Task<string?> EnsureFgaUserAsync(
         SqlOSScimConnection connection,
         SqlOSUser user,
         string displayName,
@@ -1259,6 +1278,10 @@ internal sealed class SqlOSScimService
         DateTime now,
         CancellationToken cancellationToken)
     {
+        if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+        {
+            return null;
+        }
         var existingSubjectId = await FindFgaSubjectIdForUserAsync(connection.Id, connection.OrganizationId, user.Id, cancellationToken);
         if (!string.IsNullOrWhiteSpace(existingSubjectId))
         {
@@ -1346,7 +1369,7 @@ internal sealed class SqlOSScimService
             session.RevocationReason = "scim_deprovisioned";
         }
 
-        if (!string.IsNullOrWhiteSpace(fgaSubjectId))
+        if (!string.IsNullOrWhiteSpace(fgaSubjectId) && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
         {
             var fgaUser = await _context.Set<SqlOSFgaUser>()
                 .FirstOrDefaultAsync(x => x.SubjectId == fgaSubjectId, cancellationToken);
@@ -1899,7 +1922,9 @@ internal sealed class SqlOSScimService
             .Select(x => (bool?)x.IsActive)
             .FirstOrDefaultAsync(cancellationToken) ?? false;
         IReadOnlyList<SqlOSScimExternalId> groupLinks = [];
-        if (selection.Includes("groups") && !string.IsNullOrWhiteSpace(link.FgaSubjectId))
+        if (selection.Includes("groups")
+            && !string.IsNullOrWhiteSpace(link.FgaSubjectId)
+            && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
         {
             var groupIds = await _context.Set<SqlOSFgaUserGroupMembership>()
                 .AsNoTracking()
@@ -1972,7 +1997,9 @@ internal sealed class SqlOSScimService
             }
             result["emails"] = emails;
         }
-        if (selection.Includes("groups") && !string.IsNullOrWhiteSpace(link.FgaSubjectId))
+        if (selection.Includes("groups")
+            && !string.IsNullOrWhiteSpace(link.FgaSubjectId)
+            && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
         {
             result["groups"] = new JsonArray(groupLinks.Select(x =>
             {

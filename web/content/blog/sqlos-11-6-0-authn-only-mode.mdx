@@ -1,0 +1,24 @@
+---
+title: "SqlOS 11.6.0: run AuthServer without FGA tables"
+description: "Set options.Fga.Enabled = false when another engine owns authorization: zero SqlOSFga* tables, full OAuth/OIDC and machine clients, and a dedicated Identity & AuthN dashboard."
+date: "2026-12-12"
+author: "Ross Slaney"
+tags: ["AuthServer", "FGA", "Dashboard", "SqlOS"]
+---
+
+Some applications embed SqlOS for authentication — OAuth 2.1, PKCE, SAML SSO, SCIM user provisioning, machine clients, sessions, transactional email and audit logs — while another system (such as AmbitDB, OpenFGA or custom application RBAC) owns fine-grained authorization.
+
+SqlOS 11.6.0 adds a single switch for that topology: `options.Fga.Enabled = false` (default `true`).
+
+- **One flag, no `DbContext` signature change.** Keep `SqlOSDbContext<TContext>` or `modelBuilder.UseSqlOS(...)` as-is. `AddSqlOS<TContext>` propagates `options.Fga.Enabled` into EF Core model building and model-cache keys automatically, so zero `SqlOSFga*` or `SqlOSFgaPage_*` entities enter the EF model or migrations, and startup skips FGA schema and SQL function bootstrap on both SQL Server and PostgreSQL.
+- **Machine clients without FGA tables.** Code seeds (`SeedMachineClient`), `SqlOSMachineClientAdminService`, the dashboard and OAuth `client_credentials` token issuance, rotation, emergency disable and immediate database-clock revocation run directly on `SqlOSClientApplications` and `SqlOSClientCredentials` when FGA is disabled, while keeping identical `SqlOSFgaServiceAccount` synchronization when FGA is enabled.
+- **Dedicated Identity & AuthN dashboard.** `/sqlos` hides FGA navigation and overview counters and omits `/sqlos/admin/fga/*` routes (`404`), leaving a focused console for users, organizations, memberships, OAuth and machine clients, sessions, SAML SSO, SCIM users, email templates and audit logs.
+
+## Upgrade
+
+```bash
+dotnet add package SqlOS --version 11.6.0
+npm install @sqlos/headless@11.6.0
+```
+
+`options.Fga.Enabled` defaults to `true`, so existing SQL Server and PostgreSQL deployments have no schema, behavior or API change. Read [Configuration: AuthN-only mode](/docs/guides/configuration#authn-only-mode-external-authorization) and the [Hosting API reference](/docs/reference/hosting-api) for details.

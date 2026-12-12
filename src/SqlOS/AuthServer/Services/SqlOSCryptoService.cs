@@ -824,9 +824,31 @@ public sealed class SqlOSCryptoService
                     return null;
                 }
 
-                if (!string.Equals(serviceSubjectId, serviceClientId, StringComparison.Ordinal))
+                var serviceNow = DateTime.UtcNow;
+                if (string.Equals(serviceSubjectId, serviceClientId, StringComparison.Ordinal))
                 {
-                    var serviceNow = DateTime.UtcNow;
+                    var metadata = SqlOSMachineClientAdminService.ReadAuthOnlyMetadata(serviceClient.MetadataJson);
+                    if (metadata.ExpiresAt <= serviceNow)
+                    {
+                        return null;
+                    }
+
+                    var serviceOrganizationId = principal.FindFirstValue("org_id") ?? metadata.OrganizationId;
+                    if (!string.IsNullOrWhiteSpace(serviceOrganizationId)
+                        && await _context.Set<SqlOSOrganization>()
+                            .AsNoTracking()
+                            .AnyAsync(x => x.Id == serviceOrganizationId && (!x.IsActive || x.DeletedAt != null), cancellationToken))
+                    {
+                        return null;
+                    }
+                }
+                else
+                {
+                    if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+                    {
+                        return null;
+                    }
+
                     var serviceAccount = await _context.Set<SqlOS.Fga.Models.SqlOSFgaServiceAccount>()
                         .AsNoTracking()
                         .FirstOrDefaultAsync(x => x.SubjectId == serviceSubjectId
