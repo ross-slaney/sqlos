@@ -229,6 +229,18 @@ jobs:
             --validation-method CNAME \
             --output none
 
+      # Every deploy pushes a new image, so delete all but the newest ten.
+      # The newest image is the one this run just deployed, and the older
+      # nine are kept for rolling back.
+      - name: Delete old web images
+        run: |
+          set -euo pipefail
+
+          az acr run \
+            --registry "$ACR_NAME" \
+            --cmd "acr purge --filter 'sqlos-web:^[0-9a-f]{7}$' --ago 0d --keep 10 --untagged" \
+            /dev/null
+
       - name: Deployment summary
         run: |
           echo "Deployment completed successfully."
