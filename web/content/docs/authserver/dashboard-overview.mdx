@@ -76,7 +76,7 @@ With callback dashboard auth, authenticate through the host's configured operato
 | Users | `/sqlos/admin/auth/users` | Create users with an optional initial password; send reset email for password users |
 | Memberships | `/sqlos/admin/auth/memberships` | Link users to organizations with roles and manage invitations |
 | Clients | `/sqlos/admin/auth/clients` | Register OAuth clients with redirect URIs. Dashboard and DCR/CIMD clients keep ordinary disable/enable; code-owned clients expose emergency disable only |
-| Machine clients | `/sqlos/admin/auth/machine-clients` | Create confidential `client_credentials` clients, copy the one-time secret, rotate or revoke dashboard-owned clients, emergency-disable code-owned clients, and optionally bind an FGA service account |
+| Machine clients | `/sqlos/admin/auth/machine-clients` | Create confidential `client_credentials` clients, copy the one-time secret, rotate or revoke dashboard-owned clients, emergency-disable code-owned clients, and (when `options.Fga.Enabled` is `true`) optionally bind FGA service-account grants |
 | OIDC | `/sqlos/admin/auth/oidc` | Configure social login providers |
 | SSO | `/sqlos/admin/auth/sso` | Set up SAML enterprise SSO and delegated org-admin setup links |
 | Auth Page | `/sqlos/admin/auth/settings` | Configure hosted/headless credential types, AuthPage branding, and email branding |
@@ -131,7 +131,7 @@ For setup details, see [MFA and TOTP](/docs/authserver/mfa-totp) and [Require Au
 
 ## FGA pages
 
-FGA pages are native routes in the unified dashboard document. They mount the same bundled FGA component for every list and detail workflow, so direct navigation and refresh retain the complete FGA experience without a nested frame or a second dashboard shell.
+FGA pages are native routes in the unified dashboard document when `options.Fga.Enabled` is `true` (the default). They mount the same bundled FGA component for every list and detail workflow, so direct navigation and refresh retain the complete FGA experience without a nested frame or a second dashboard shell. When `options.Fga.Enabled = false`, the dashboard hides the FGA navigation section, omits FGA overview metrics, and returns `404` for `/sqlos/admin/fga/*` routes.
 
 | Page | URL | What you can do |
 | --- | --- | --- |

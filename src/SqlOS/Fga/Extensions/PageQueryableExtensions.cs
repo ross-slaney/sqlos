@@ -94,6 +94,10 @@ public static class PageQueryableExtensions
             ?? throw new ArgumentException(
                 "ToPageAsync needs a query that starts from a DbSet of a context deriving from SqlOSDbContext<TContext>, which keeps page orders current.",
                 nameof(query));
+        if (context.Model.FindEntityType(typeof(SqlOSFgaResource)) == null)
+        {
+            throw new InvalidOperationException("FGA list authorization (ToPageAsync) requires Fga.Enabled = true.");
+        }
 
         var ordering = SqlOSFgaOrderReader.Read(query.Expression);
         var position = string.IsNullOrWhiteSpace(cursor)

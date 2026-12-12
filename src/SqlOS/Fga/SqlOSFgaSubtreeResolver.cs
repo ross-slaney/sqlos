@@ -35,11 +35,11 @@ internal enum SqlOSFgaSubtreeMembership
 /// </summary>
 internal sealed class SqlOSFgaSubtreeResolver
 {
-    private readonly IQueryable<SqlOSFgaResource> _resources;
+    private readonly IQueryable<SqlOSFgaResource>? _resources;
     private readonly int _maxDepth;
     private readonly Dictionary<string, ResourceNode?> _nodes = new(StringComparer.Ordinal);
 
-    public SqlOSFgaSubtreeResolver(IQueryable<SqlOSFgaResource> resources, int maxDepth)
+    public SqlOSFgaSubtreeResolver(IQueryable<SqlOSFgaResource>? resources, int maxDepth)
     {
         _resources = resources;
         _maxDepth = SqlOSFgaHierarchyDepth.Normalize(maxDepth);
@@ -101,6 +101,11 @@ internal sealed class SqlOSFgaSubtreeResolver
 
     private async Task<ResourceNode?> FindAsync(string resourceId, CancellationToken cancellationToken)
     {
+        if (_resources == null)
+        {
+            return null;
+        }
+
         if (_nodes.TryGetValue(resourceId, out var cached))
         {
             return cached;

@@ -33,7 +33,9 @@ internal static class SqlOSScimGrantBoundaryPolicy
 
     public static SqlOSFgaSubtreeResolver CreateResolver(ISqlOSAuthServerDbContext context)
         => new(
-            context.Set<SqlOSFgaResource>(),
+            SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(context)
+                ? context.Set<SqlOSFgaResource>()
+                : null,
             SqlOSFgaHierarchyDepth.Resolve(context.Database, context as DbContext));
 
     /// <summary>Trims a boundary ID; <c>null</c> means "not provided".</summary>

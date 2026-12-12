@@ -61,6 +61,7 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
 {
     private readonly WebApplication _app;
     private readonly IServiceScope _scope;
+    private readonly SqlOS.Fga.Interfaces.ISqlOSFgaAuthService? _fga;
 
     private ControlPlaneParityHarness(WebApplication app, IServiceScope scope)
     {
@@ -81,7 +82,7 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
         AuthorizationServer = scope.ServiceProvider.GetRequiredService<SqlOSAuthorizationServerService>();
         Authorization = AuthorizationServer;
         Auth = scope.ServiceProvider.GetRequiredService<SqlOSAuthService>();
-        Fga = scope.ServiceProvider.GetRequiredService<SqlOS.Fga.Interfaces.ISqlOSFgaAuthService>();
+        _fga = scope.ServiceProvider.GetService<SqlOS.Fga.Interfaces.ISqlOSFgaAuthService>();
         FgaOptions = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SqlOS.Fga.Configuration.SqlOSFgaOptions>>().Value;
     }
 
@@ -101,10 +102,27 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
     public SqlOSAuthorizationServerService AuthorizationServer { get; }
     public SqlOSAuthorizationServerService Authorization { get; }
     public SqlOSAuthService Auth { get; }
-    public SqlOS.Fga.Interfaces.ISqlOSFgaAuthService Fga { get; }
+    public SqlOS.Fga.Interfaces.ISqlOSFgaAuthService Fga
+        => _fga ?? throw new InvalidOperationException("ISqlOSFgaAuthService is not registered when Fga.Enabled is false.");
+
+    public static Task<ControlPlaneParityHarness> CreateAuthOnlyAsync(
+        Action<SqlOSAuthServerOptions>? configure = null,
+        Action<IServiceCollection>? configureServices = null)
+        => CreateCoreAsync(
+            options =>
+            {
+                options.Fga.Enabled = false;
+                configure?.Invoke(options.AuthServer);
+            },
+            configureServices);
 
     public static async Task<ControlPlaneParityHarness> CreateAsync(
         Action<SqlOSAuthServerOptions>? configure = null,
+        Action<IServiceCollection>? configureServices = null)
+        => await CreateCoreAsync(options => configure?.Invoke(options.AuthServer), configureServices);
+
+    private static async Task<ControlPlaneParityHarness> CreateCoreAsync(
+        Action<SqlOS.Configuration.SqlOSOptions>? configure = null,
         Action<IServiceCollection>? configureServices = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
@@ -116,7 +134,7 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
             options.AuthServer.Issuer = "https://auth.parity.test/sqlos/auth";
             options.AuthServer.PublicOrigin = "https://auth.parity.test";
             options.AuthServer.EnableScim = true;
-            configure?.Invoke(options.AuthServer);
+            configure?.Invoke(options);
         });
         builder.Services.RemoveAll<IHostedService>();
         configureServices?.Invoke(builder.Services);
@@ -216,14 +234,32 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
 
     public async Task<ParityProjection> ProjectMachineClientAsync(string clientId)
     {
+        var client = await Context.Set<SqlOSClientApplication>().AsNoTracking().SingleAsync(x => x.ClientId == clientId);
+        var response = await Client.GetFromJsonAsync<JsonElement>(DashboardAdminContracts.MachineClients);
+        var dashboardItem = response.GetProperty("data").EnumerateArray().Single(x => x.GetProperty("clientId").GetString() == clientId);
+        if (!FgaOptions.Enabled)
+        {
+            var metadata = SqlOSMachineClientAdminService.ReadAuthOnlyMetadata(client.MetadataJson);
+            return new ParityProjection("machine_client", new Dictionary<string, string?>
+            {
+                ["clientId"] = client.ClientId,
+                ["displayName"] = client.Name,
+                ["audience"] = client.Audience,
+                ["scopes"] = CanonicalJsonArray(client.AllowedScopesJson),
+                ["organization"] = metadata.OrganizationId,
+                ["grantCount"] = "0",
+                ["emergencyDisabled"] = (client.DisabledAt != null
+                    && string.Equals(client.DisabledReason, SqlOSMachineClientAdminService.EmergencyDisabledReason, StringComparison.Ordinal)).ToString()
+            }, client.ConfigurationOwner, ReadEditable(dashboardItem),
+                client.IsActive && client.DisabledAt == null && (metadata.ExpiresAt == null || metadata.ExpiresAt > DateTime.UtcNow),
+                true);
+        }
+
         var account = await Context.Set<SqlOS.Fga.Models.SqlOSFgaServiceAccount>().AsNoTracking()
             .Include(x => x.Subject)
             .SingleAsync(x => x.ClientId == clientId);
-        var client = await Context.Set<SqlOSClientApplication>().AsNoTracking().SingleAsync(x => x.ClientId == clientId);
         var grantCount = await Context.Set<SqlOS.Fga.Models.SqlOSFgaGrant>().AsNoTracking()
             .CountAsync(x => x.SubjectId == account.SubjectId);
-        var response = await Client.GetFromJsonAsync<JsonElement>(DashboardAdminContracts.MachineClients);
-        var dashboardItem = response.GetProperty("data").EnumerateArray().Single(x => x.GetProperty("clientId").GetString() == clientId);
         return new ParityProjection("machine_client", new Dictionary<string, string?>
         {
             ["clientId"] = client.ClientId,

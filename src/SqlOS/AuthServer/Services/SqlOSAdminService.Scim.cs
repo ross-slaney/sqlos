@@ -993,10 +993,15 @@ public sealed partial class SqlOSAdminService
         }
 
         var grantIds = managedGrants.Select(x => x.GrantId).ToList();
-        var grants = await _context.Set<SqlOS.Fga.Models.SqlOSFgaGrant>()
-            .Where(x => grantIds.Contains(x.Id))
-            .ToListAsync(cancellationToken);
-        _context.Set<SqlOS.Fga.Models.SqlOSFgaGrant>().RemoveRange(grants);
+        var grants = SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context)
+            ? await _context.Set<SqlOS.Fga.Models.SqlOSFgaGrant>()
+                .Where(x => grantIds.Contains(x.Id))
+                .ToListAsync(cancellationToken)
+            : [];
+        if (grants.Count > 0)
+        {
+            _context.Set<SqlOS.Fga.Models.SqlOSFgaGrant>().RemoveRange(grants);
+        }
         var now = DateTime.UtcNow;
         var orderedManagedGrants = managedGrants
             .OrderBy(managed => managed.Id, StringComparer.Ordinal)
@@ -1293,7 +1298,7 @@ public sealed partial class SqlOSAdminService
             .Select(id => id!)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        if (ids.Count == 0)
+        if (ids.Count == 0 || !SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
         {
             return [];
         }

@@ -59,9 +59,12 @@ public sealed class SqlOSMachineClientAdminService
         });
     }
 
+    private bool IsFgaEnabled => SqlOSModelContext.IsRuntimeFgaEnabled(_context);
+
     public async Task<SqlOSMachineClientCreated> CreateAsync(SqlOSCreateMachineClientRequest request, CancellationToken cancellationToken = default)
     {
-        var normalized = await NormalizeCreateAsync(request, cancellationToken);
+        var fgaEnabled = IsFgaEnabled;
+        var normalized = await NormalizeCreateAsync(request, fgaEnabled, cancellationToken);
         var secret = GenerateSecret();
         var secretHash = _crypto.HashPassword(secret);
         var transaction = _context.Database.IsRelational() && _context.Database.CurrentTransaction == null
@@ -69,14 +72,36 @@ public sealed class SqlOSMachineClientAdminService
             : null;
         try
         {
-            if (await _context.Set<SqlOSClientApplication>().AnyAsync(x => x.ClientId == normalized.ClientId, cancellationToken)
-                || await _context.Set<SqlOSFgaServiceAccount>().AnyAsync(x => x.ClientId == normalized.ClientId, cancellationToken))
+            var clientExists = await _context.Set<SqlOSClientApplication>().AnyAsync(x => x.ClientId == normalized.ClientId, cancellationToken)
+                || (fgaEnabled && await _context.Set<SqlOSFgaServiceAccount>().AnyAsync(x => x.ClientId == normalized.ClientId, cancellationToken));
+            if (clientExists)
             {
                 throw new InvalidOperationException("A client with that client ID already exists.");
             }
 
             var now = DateTime.UtcNow;
             var client = CreateClient(normalized, now);
+            if (!fgaEnabled)
+            {
+                client.MetadataJson = WriteAuthOnlyMetadata(normalized.OrganizationId, normalized.ExpiresAt);
+                var authOnlyCredential = new SqlOSClientCredential
+                {
+                    Id = _crypto.GenerateId("clcred"), ClientApplicationId = client.Id, SecretHash = secretHash,
+                    DisplayName = "Machine client credential", CreatedAt = now, ExpiresAt = normalized.ExpiresAt,
+                    ConfigurationOwner = SqlOSConfigurationOwners.Dashboard
+                };
+                _context.Set<SqlOSClientApplication>().Add(client);
+                _context.Set<SqlOSClientCredential>().Add(authOnlyCredential);
+                await _context.SaveChangesAsync(cancellationToken);
+                await _admin.RecordAuditAsync("machine_client.created", "admin", null, organizationId: normalized.OrganizationId,
+                    data: new { normalized.ClientId, subjectId = client.ClientId, grantCount = 0 }, cancellationToken: cancellationToken);
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                return new SqlOSMachineClientCreated(ToAuthOnlyDto(client), secret);
+            }
+
             var subject = new SqlOSFgaSubject
             {
                 Id = _crypto.GenerateId("sub"), SubjectTypeId = "service_account", OrganizationId = normalized.OrganizationId,
@@ -125,6 +150,29 @@ public sealed class SqlOSMachineClientAdminService
     {
         SqlOSCursorPagination.RejectLegacyOffset(page);
         var size = SqlOSCursorPagination.NormalizePageSize(pageSize, 25);
+        if (!IsFgaEnabled)
+        {
+            var authOnlyPage = await SqlOSCursorPagination.ToPageAsync(
+                _context.Set<SqlOSClientApplication>().AsNoTracking()
+                    .Where(x => x.MetadataJson != null && x.MetadataJson.Contains(AuthOnlyMachineClientMarker)),
+                SqlOSKeyset<SqlOSClientApplication>.Create()
+                    .Ascending(x => x.ClientId)
+                    .ThenAscending(x => x.Id),
+                "auth.machine-clients",
+                SqlOSCursorCodec.Fingerprint(),
+                cursor,
+                size,
+                cancellationToken);
+            var authOnlyData = authOnlyPage.Data.Select(ToAuthOnlyDto).ToList();
+            return new
+            {
+                Data = authOnlyData,
+                PageSize = authOnlyPage.PageSize,
+                NextCursor = authOnlyPage.NextCursor,
+                HasNextPage = authOnlyPage.HasNextPage
+            };
+        }
+
         var clientIdsWithApps = _context.Set<SqlOSClientApplication>().AsNoTracking().Select(x => x.ClientId);
         var pageResult = await SqlOSCursorPagination.ToPageAsync(
             _context.Set<SqlOSFgaServiceAccount>().AsNoTracking()
@@ -167,8 +215,35 @@ public sealed class SqlOSMachineClientAdminService
 
     public async Task<SqlOSMachineClientCreated> RotateAsync(string clientId, CancellationToken cancellationToken = default)
     {
+        if (!IsFgaEnabled)
+        {
+            var authOnlyClient = await RequireAuthOnlyClientAsync(clientId, cancellationToken);
+            EnsureDashboardOwned(authOnlyClient.ConfigurationOwner);
+            var metadata = ReadAuthOnlyMetadata(authOnlyClient.MetadataJson);
+            var newSecret = GenerateSecret();
+            var rotatedAt = DateTime.UtcNow;
+            var newSecretHash = _crypto.HashPassword(newSecret);
+            var activeAuthOnlyCredentials = await _context.Set<SqlOSClientCredential>()
+                .Where(x => x.ClientApplicationId == authOnlyClient.Id && x.RevokedAt == null)
+                .ToListAsync(cancellationToken);
+            foreach (var credential in activeAuthOnlyCredentials)
+            {
+                credential.RevokedAt = rotatedAt;
+            }
+            _context.Set<SqlOSClientCredential>().Add(new SqlOSClientCredential
+            {
+                Id = _crypto.GenerateId("clcred"), ClientApplicationId = authOnlyClient.Id, SecretHash = newSecretHash,
+                DisplayName = "Machine client credential", CreatedAt = rotatedAt, ExpiresAt = metadata.ExpiresAt,
+                ConfigurationOwner = SqlOSConfigurationOwners.Dashboard
+            });
+            await _context.SaveChangesAsync(cancellationToken);
+            await _admin.RecordAuditAsync("machine_client.secret_rotated", "admin", null, organizationId: metadata.OrganizationId,
+                data: new { clientId, subjectId = authOnlyClient.ClientId }, cancellationToken: cancellationToken);
+            return new SqlOSMachineClientCreated(ToAuthOnlyDto(authOnlyClient), newSecret);
+        }
+
         var (client, account, subject) = await RequireAsync(clientId, cancellationToken);
-        EnsureDashboardOwned(account);
+        EnsureDashboardOwned(account.ConfigurationOwner);
         var secret = GenerateSecret();
         var now = DateTime.UtcNow;
         var secretHash = _crypto.HashPassword(secret);
@@ -196,7 +271,24 @@ public sealed class SqlOSMachineClientAdminService
 
     public async Task<SqlOSMachineClientValidation> ValidateCredentialAsync(string clientId, string secret, string resource, IReadOnlyList<string> scopes, CancellationToken cancellationToken = default)
     {
-        var (client, account, subject) = await RequireAsync(clientId, cancellationToken);
+        SqlOSClientApplication client;
+        DateTime? expiresAt;
+        string? organizationId;
+        if (!IsFgaEnabled)
+        {
+            client = await RequireAuthOnlyClientAsync(clientId, cancellationToken);
+            var metadata = ReadAuthOnlyMetadata(client.MetadataJson);
+            expiresAt = metadata.ExpiresAt;
+            organizationId = metadata.OrganizationId;
+        }
+        else
+        {
+            var required = await RequireAsync(clientId, cancellationToken);
+            client = required.Client;
+            expiresAt = required.Account.ExpiresAt;
+            organizationId = required.Subject.OrganizationId;
+        }
+
         var now = DateTime.UtcNow;
         var credentialHashes = await _context.Set<SqlOSClientCredential>().AsNoTracking()
             .Where(x => x.ClientApplicationId == client.Id
@@ -217,19 +309,42 @@ public sealed class SqlOSMachineClientAdminService
                 credentialVerified |= _crypto.VerifyPassword(hash, candidateSecret);
             }
         }
-        var valid = client.IsActive && client.DisabledAt == null && (account.ExpiresAt == null || account.ExpiresAt > now)
+        var valid = client.IsActive && client.DisabledAt == null && (expiresAt == null || expiresAt > now)
             && secret.Length is >= 43 and <= 256 && credentialVerified
             && string.Equals(resource, client.Audience, StringComparison.Ordinal)
             && scopes.All(scope => SqlOSAdminService.DeserializeJsonList(client.AllowedScopesJson).Contains(scope, StringComparer.Ordinal));
         await _admin.RecordAuditAsync(valid ? "machine_client.credential_test_succeeded" : "machine_client.credential_test_failed",
-            "admin", null, organizationId: subject.OrganizationId, data: new { clientId, resource, scopes }, cancellationToken: cancellationToken);
+            "admin", null, organizationId: organizationId, data: new { clientId, resource, scopes }, cancellationToken: cancellationToken);
         return new SqlOSMachineClientValidation(valid, valid ? "ready" : "credential_or_binding_invalid");
     }
 
     public async Task RevokeAsync(string clientId, CancellationToken cancellationToken = default)
     {
+        if (!IsFgaEnabled)
+        {
+            var authOnlyClient = await RequireAuthOnlyClientAsync(clientId, cancellationToken);
+            EnsureDashboardOwned(authOnlyClient.ConfigurationOwner);
+            var metadata = ReadAuthOnlyMetadata(authOnlyClient.MetadataJson);
+            var ended = await SqlOSDatabase.UtcNowAsync(_context.Database, cancellationToken);
+            authOnlyClient.IsActive = false;
+            authOnlyClient.DisabledAt = ended;
+            authOnlyClient.DisabledReason = RevokedReason;
+            authOnlyClient.MetadataJson = WriteAuthOnlyMetadata(metadata.OrganizationId, ended, metadata.ConfigurationFingerprint);
+            var authOnlyCredentials = await _context.Set<SqlOSClientCredential>()
+                .Where(x => x.ClientApplicationId == authOnlyClient.Id && x.RevokedAt == null)
+                .ToListAsync(cancellationToken);
+            foreach (var credential in authOnlyCredentials)
+            {
+                credential.RevokedAt = ended;
+            }
+            await _context.SaveChangesAsync(cancellationToken);
+            await _admin.RecordAuditAsync("machine_client.revoked", "admin", null, organizationId: metadata.OrganizationId,
+                data: new { clientId, subjectId = authOnlyClient.ClientId }, cancellationToken: cancellationToken);
+            return;
+        }
+
         var (client, account, subject) = await RequireAsync(clientId, cancellationToken);
-        EnsureDashboardOwned(account);
+        EnsureDashboardOwned(account.ConfigurationOwner);
         account.ExpiresAt = await SqlOSDatabase.UtcNowAsync(_context.Database, cancellationToken);
         account.UpdatedAt = account.ExpiresAt.Value;
         client.IsActive = false;
@@ -249,6 +364,26 @@ public sealed class SqlOSMachineClientAdminService
 
     public async Task<SqlOSMachineClientDto> EmergencyDisableAsync(string clientId, CancellationToken cancellationToken = default)
     {
+        if (!IsFgaEnabled)
+        {
+            var authOnlyClient = await RequireAuthOnlyClientAsync(clientId, cancellationToken);
+            if (IsEmergencyDisabled(authOnlyClient)
+                || string.Equals(authOnlyClient.DisabledReason, RevokedReason, StringComparison.Ordinal))
+            {
+                return ToAuthOnlyDto(authOnlyClient);
+            }
+
+            var disabledAt = DateTime.UtcNow;
+            authOnlyClient.IsActive = false;
+            authOnlyClient.DisabledAt = disabledAt;
+            authOnlyClient.DisabledReason = EmergencyDisabledReason;
+            await _context.SaveChangesAsync(cancellationToken);
+            var metadata = ReadAuthOnlyMetadata(authOnlyClient.MetadataJson);
+            await _admin.RecordAuditAsync("machine_client.emergency_disabled", "admin", null, organizationId: metadata.OrganizationId,
+                data: new { clientId, subjectId = authOnlyClient.ClientId, reason = EmergencyDisabledReason }, cancellationToken: cancellationToken);
+            return ToAuthOnlyDto(authOnlyClient);
+        }
+
         var (client, account, subject) = await RequireAsync(clientId, cancellationToken);
         if (IsEmergencyDisabled(client))
         {
@@ -273,6 +408,34 @@ public sealed class SqlOSMachineClientAdminService
 
     public async Task<SqlOSMachineClientDto> EmergencyEnableAsync(string clientId, CancellationToken cancellationToken = default)
     {
+        if (!IsFgaEnabled)
+        {
+            var authOnlyClient = await RequireAuthOnlyClientAsync(clientId, cancellationToken);
+            if (authOnlyClient.IsActive && authOnlyClient.DisabledAt == null)
+            {
+                return ToAuthOnlyDto(authOnlyClient);
+            }
+
+            if (string.Equals(authOnlyClient.DisabledReason, RevokedReason, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("This machine client was revoked. Emergency enable cannot restore a structurally revoked client.");
+            }
+
+            if (authOnlyClient.DisabledAt == null)
+            {
+                throw new InvalidOperationException("This machine client is disabled in its seed. Set IsActive in source control to re-enable it.");
+            }
+
+            authOnlyClient.IsActive = true;
+            authOnlyClient.DisabledAt = null;
+            authOnlyClient.DisabledReason = null;
+            await _context.SaveChangesAsync(cancellationToken);
+            var metadata = ReadAuthOnlyMetadata(authOnlyClient.MetadataJson);
+            await _admin.RecordAuditAsync("machine_client.emergency_enabled", "admin", null, organizationId: metadata.OrganizationId,
+                data: new { clientId, subjectId = authOnlyClient.ClientId }, cancellationToken: cancellationToken);
+            return ToAuthOnlyDto(authOnlyClient);
+        }
+
         var (client, account, subject) = await RequireAsync(clientId, cancellationToken);
         if (client.IsActive && client.DisabledAt == null)
         {
@@ -301,8 +464,13 @@ public sealed class SqlOSMachineClientAdminService
 
     public async Task AddGrantAsync(string clientId, SqlOSMachineClientGrantRequest request, CancellationToken cancellationToken = default)
     {
+        if (!IsFgaEnabled)
+        {
+            throw new InvalidOperationException("FGA grants require Fga.Enabled = true.");
+        }
+
         var (_, account, subject) = await RequireAsync(clientId, cancellationToken);
-        EnsureDashboardOwned(account);
+        EnsureDashboardOwned(account.ConfigurationOwner);
         var grants = await NormalizeGrantsAsync([new(request.ResourceId, request.RoleId, request.Description)], cancellationToken);
         if (!await _context.Set<SqlOSFgaGrant>().AnyAsync(x => x.SubjectId == subject.Id && x.ResourceId == request.ResourceId && x.RoleId == request.RoleId, cancellationToken))
         {
@@ -315,6 +483,11 @@ public sealed class SqlOSMachineClientAdminService
 
     public async Task MigrateLegacyClientCredentialsAsync(CancellationToken cancellationToken = default)
     {
+        if (!IsFgaEnabled)
+        {
+            return;
+        }
+
         var clients = await _context.Set<SqlOSClientApplication>()
             .Where(x => x.TokenEndpointAuthMethod == "client_secret_basic")
             .ToListAsync(cancellationToken);
@@ -358,8 +531,13 @@ public sealed class SqlOSMachineClientAdminService
 
     public async Task RemoveGrantAsync(string clientId, string grantId, CancellationToken cancellationToken = default)
     {
+        if (!IsFgaEnabled)
+        {
+            throw new InvalidOperationException("FGA grants require Fga.Enabled = true.");
+        }
+
         var (_, account, subject) = await RequireAsync(clientId, cancellationToken);
-        EnsureDashboardOwned(account);
+        EnsureDashboardOwned(account.ConfigurationOwner);
         var grant = await _context.Set<SqlOSFgaGrant>().SingleOrDefaultAsync(x => x.Id == grantId && x.SubjectId == subject.Id, cancellationToken)
             ?? throw new InvalidOperationException("Grant not found.");
         _context.Set<SqlOSFgaGrant>().Remove(grant);
@@ -373,6 +551,73 @@ public sealed class SqlOSMachineClientAdminService
         var seeds = _options.ClientSeeds.Where(x => x.MachineClient != null).ToArray();
         var keys = seeds.Select(x => x.ClientId.Trim()).ToHashSet(StringComparer.Ordinal);
         var now = DateTime.UtcNow;
+        if (!IsFgaEnabled)
+        {
+            var authOnlyOrphans = await _context.Set<SqlOSClientApplication>()
+                .Where(x => x.ConfigurationOwner == SqlOSConfigurationOwners.Code
+                    && x.ConfigurationSourceKey != null
+                    && x.MetadataJson != null
+                    && x.MetadataJson.Contains(AuthOnlyMachineClientMarker)
+                    && !keys.Contains(x.ConfigurationSourceKey))
+                .ToListAsync(cancellationToken);
+            foreach (var orphan in authOnlyOrphans)
+            {
+                if (orphan.ConfigurationOrphanedAt != null) continue;
+                orphan.ConfigurationOrphanedAt = now;
+                await _admin.RecordAuditAsync("configuration.orphaned", "system", "startup",
+                    data: new { resourceType = "machine_client", clientId = orphan.ClientId, sourceKey = orphan.ConfigurationSourceKey }, cancellationToken: cancellationToken);
+            }
+
+            foreach (var seed in seeds)
+            {
+                var machine = seed.MachineClient!;
+                if (machine.Grants.Count > 0)
+                {
+                    throw new InvalidOperationException("FGA grants require Fga.Enabled = true.");
+                }
+
+                var sourceKey = seed.ClientId.Trim();
+                var client = await _context.Set<SqlOSClientApplication>().SingleOrDefaultAsync(x => x.ClientId == sourceKey, cancellationToken)
+                    ?? throw new InvalidOperationException($"Machine client '{sourceKey}' has no reconciled OAuth client.");
+                SqlOSConfigurationOwnershipPolicy.EnsureCodeOwnership(client.ConfigurationOwner, client.ConfigurationSourceKey, sourceKey, $"Machine client '{sourceKey}'");
+                var organizationId = await ResolveOrganizationIdAsync(machine.OrganizationId, machine.OrganizationSlug, cancellationToken);
+                var existingMetadata = ReadAuthOnlyMetadata(client.MetadataJson);
+                if (existingMetadata.MachineClient
+                    && !string.Equals(existingMetadata.OrganizationId, organizationId, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"Machine client '{sourceKey}' cannot move between organizations.");
+                }
+
+                _ = ResolveSeedSecretHash(machine, account: null);
+                var primaryCredential = await _context.Set<SqlOSClientCredential>()
+                    .SingleOrDefaultAsync(x => x.ClientApplicationId == client.Id
+                        && x.ConfigurationOwner == SqlOSConfigurationOwners.Code
+                        && x.ConfigurationSourceKey == "primary", cancellationToken);
+                if (primaryCredential != null && primaryCredential.ExpiresAt != machine.ExpiresAt)
+                {
+                    primaryCredential.ExpiresAt = machine.ExpiresAt;
+                }
+
+                var fingerprint = SqlOSConfigurationOwnershipPolicy.Fingerprint(new
+                {
+                    sourceKey, organizationId, seed.Name, seed.Description, seed.Audience, seed.AllowedScopes, machine.ExpiresAt
+                });
+                var changed = !existingMetadata.MachineClient
+                    || existingMetadata.ConfigurationFingerprint != fingerprint
+                    || client.ConfigurationOrphanedAt != null;
+                if (!changed) continue;
+
+                client.MetadataJson = WriteAuthOnlyMetadata(organizationId, machine.ExpiresAt, fingerprint);
+                client.LastReconciledAt = now;
+                client.ConfigurationOrphanedAt = null;
+                await _admin.RecordAuditAsync("configuration.reconciled", "system", "startup", organizationId: organizationId,
+                    data: new { resourceType = "machine_client", clientId = sourceKey, subjectId = client.ClientId, owner = SqlOSConfigurationOwners.Code, fingerprint }, cancellationToken: cancellationToken);
+            }
+
+            await _context.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
         var orphans = await _context.Set<SqlOSFgaServiceAccount>()
             .Where(x => x.ConfigurationOwner == SqlOSConfigurationOwners.Code && x.ConfigurationSourceKey != null && !keys.Contains(x.ConfigurationSourceKey))
             .ToListAsync(cancellationToken);
@@ -471,7 +716,31 @@ public sealed class SqlOSMachineClientAdminService
         return account != null && _crypto.VerifyPassword(account.ClientSecretHash, secret) ? account.ClientSecretHash : _crypto.HashPassword(secret);
     }
 
-    private async Task<NormalizedCreate> NormalizeCreateAsync(SqlOSCreateMachineClientRequest request, CancellationToken cancellationToken)
+    internal const string AuthOnlyMachineClientMarker = "\"MachineClient\":true";
+
+    internal static string WriteAuthOnlyMetadata(string? organizationId, DateTime? expiresAt, string? configurationFingerprint = null)
+        => JsonSerializer.Serialize(new SqlOSAuthOnlyMachineClientMetadata(true, organizationId, expiresAt, configurationFingerprint));
+
+    internal static SqlOSAuthOnlyMachineClientMetadata ReadAuthOnlyMetadata(string? metadataJson)
+    {
+        if (string.IsNullOrWhiteSpace(metadataJson)
+            || !metadataJson.Contains(AuthOnlyMachineClientMarker, StringComparison.Ordinal))
+        {
+            return SqlOSAuthOnlyMachineClientMetadata.None;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<SqlOSAuthOnlyMachineClientMetadata>(metadataJson)
+                ?? SqlOSAuthOnlyMachineClientMetadata.None;
+        }
+        catch (JsonException)
+        {
+            return SqlOSAuthOnlyMachineClientMetadata.None;
+        }
+    }
+
+    private async Task<NormalizedCreate> NormalizeCreateAsync(SqlOSCreateMachineClientRequest request, bool fgaEnabled, CancellationToken cancellationToken)
     {
         var clientId = Require(request.ClientId, "Client ID is required.", 200);
         var displayName = Require(request.DisplayName, "Display name is required.", 200);
@@ -479,7 +748,19 @@ public sealed class SqlOSMachineClientAdminService
         var organizationId = await ResolveOrganizationIdAsync(request.OrganizationId, null, cancellationToken);
         var scopes = request.Scopes.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.Ordinal).ToArray();
         if (scopes.Length == 0) throw new InvalidOperationException("At least one scope is required.");
-        var grants = await NormalizeGrantsAsync(request.Grants, cancellationToken);
+        IReadOnlyList<SqlOSMachineClientGrantSeedOptions> grants;
+        if (!fgaEnabled)
+        {
+            if (request.Grants.Count > 0)
+            {
+                throw new InvalidOperationException("FGA grants require Fga.Enabled = true.");
+            }
+            grants = [];
+        }
+        else
+        {
+            grants = await NormalizeGrantsAsync(request.Grants, cancellationToken);
+        }
         return new(clientId, displayName, request.Description?.Trim(), audience, scopes, organizationId, request.ExpiresAt, grants);
     }
 
@@ -522,6 +803,17 @@ public sealed class SqlOSMachineClientAdminService
         AccessMode = SqlOSApplicationAccessModes.AllOrganizations, CreatedAt = now
     };
 
+    private async Task<SqlOSClientApplication> RequireAuthOnlyClientAsync(string clientId, CancellationToken cancellationToken)
+    {
+        var client = await _context.Set<SqlOSClientApplication>()
+            .SingleOrDefaultAsync(x => x.ClientId == clientId, cancellationToken);
+        if (client == null || !ReadAuthOnlyMetadata(client.MetadataJson).MachineClient)
+        {
+            throw new InvalidOperationException("Machine client not found.");
+        }
+        return client;
+    }
+
     private async Task<(SqlOSClientApplication Client, SqlOSFgaServiceAccount Account, SqlOSFgaSubject Subject)> RequireAsync(string clientId, CancellationToken cancellationToken)
     {
         var account = await _context.Set<SqlOSFgaServiceAccount>().Include(x => x.Subject).SingleOrDefaultAsync(x => x.ClientId == clientId, cancellationToken)
@@ -530,15 +822,43 @@ public sealed class SqlOSMachineClientAdminService
         return (client, account, account.Subject!);
     }
 
-    private static void EnsureDashboardOwned(SqlOSFgaServiceAccount account)
+    private static void EnsureDashboardOwned(string configurationOwner)
     {
-        if (!string.Equals(account.ConfigurationOwner, SqlOSConfigurationOwners.Dashboard, StringComparison.Ordinal))
+        if (!string.Equals(configurationOwner, SqlOSConfigurationOwners.Dashboard, StringComparison.Ordinal))
             throw new InvalidOperationException("This machine client is code-owned. Change its seed and secret resolver instead.");
     }
 
     private static bool IsEmergencyDisabled(SqlOSClientApplication client)
         => client.DisabledAt != null
             && string.Equals(client.DisabledReason, EmergencyDisabledReason, StringComparison.Ordinal);
+
+    private static SqlOSMachineClientDto ToAuthOnlyDto(SqlOSClientApplication client)
+    {
+        var metadata = ReadAuthOnlyMetadata(client.MetadataJson);
+        var fingerprint = metadata.ConfigurationFingerprint ?? client.ConfigurationFingerprint;
+        return new(
+            client.ClientId,
+            client.Name,
+            client.Description,
+            client.Audience,
+            SqlOSAdminService.DeserializeJsonList(client.AllowedScopesJson),
+            metadata.OrganizationId,
+            metadata.ExpiresAt,
+            client.LastSeenAt,
+            client.IsActive && client.DisabledAt == null && (metadata.ExpiresAt == null || metadata.ExpiresAt > DateTime.UtcNow),
+            client.ConfigurationOwner,
+            client.ConfigurationSourceKey,
+            client.ConfigurationOrphanedAt,
+            0,
+            SqlOSConfigurationOwnershipPolicy.ToDto(
+                client.ConfigurationOwner,
+                client.ConfigurationSourceKey,
+                client.LastReconciledAt,
+                fingerprint,
+                client.ConfigurationOrphanedAt),
+            IsEmergencyDisabled(client),
+            client.DisabledReason);
+    }
 
     private async Task<SqlOSMachineClientDto> ToDtoAsync(
         SqlOSClientApplication client,
@@ -608,3 +928,12 @@ public sealed record SqlOSMachineClientDto(
     string? DisabledReason);
 public sealed record SqlOSMachineClientCreated(SqlOSMachineClientDto Client, string ClientSecret);
 public sealed record SqlOSMachineClientValidation(bool Valid, string Status);
+
+internal sealed record SqlOSAuthOnlyMachineClientMetadata(
+    bool MachineClient,
+    string? OrganizationId,
+    DateTime? ExpiresAt,
+    string? ConfigurationFingerprint = null)
+{
+    public static readonly SqlOSAuthOnlyMachineClientMetadata None = new(false, null, null, null);
+}

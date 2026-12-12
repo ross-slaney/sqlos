@@ -5,7 +5,7 @@ section: "reference"
 order: 5
 ---
 
-This page documents the application-facing FGA surface. The recommended path is `SqlOSDbContext<TContext>` plus `ISqlOSResourceEntity` for protected domain rows, explicit subject provisioning, and explicit role grants. Public schema/bootstrap implementation classes are not intended as normal application extension points.
+This page documents the application-facing FGA surface (enabled by default via `options.Fga.Enabled = true`). When `options.Fga.Enabled = false` (AuthN-only mode for hosts using an external authorization engine), FGA entities, SQL functions, page-order tables, and FGA DI services are omitted; see [Configuration: AuthN-only mode](/docs/guides/configuration#authn-only-mode-external-authorization). The recommended path when FGA is enabled is `SqlOSDbContext<TContext>` plus `ISqlOSResourceEntity` for protected domain rows, explicit subject provisioning, and explicit role grants. Public schema/bootstrap implementation classes are not intended as normal application extension points.
 
 ## ISqlOSFgaAuthService
 
@@ -235,6 +235,7 @@ public static Task<SqlOSCursorPage<T>> ToPageAsync<T>(
 | `ArgumentOutOfRangeException` | `pageSize` is outside 1 to 1,000. |
 | `ArgumentException` | The query does not start from a `DbSet` of a context deriving from `SqlOSDbContext<TContext>`; no `OrderBy`; mixed directions; an order over anything but a mapped non-nullable scalar property; `Select`, `Skip`, `Take`, `Distinct`, `GroupBy`, `Join`, `SelectMany`, `Union` or `Concat` in the chain; a cursor issued for another list (`ParamName` is `"cursor"`). |
 | `SqlOSCursorException` | The cursor is not one this list issued. |
+| `InvalidOperationException` | `options.Fga.Enabled` is `false` (no FGA model is registered on the `DbContext`). |
 
 ---
 

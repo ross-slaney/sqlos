@@ -14,6 +14,17 @@ var options = new SqlOSOptions();
 ${snippet}`,
   },
   {
+    name: "authn-only configuration guide", relativePath: "web/content/docs/guides/configuration.mdx",
+    heading: "## AuthN-only mode (external authorization)", marker: "builder.AddSqlOS<AppDbContext>",
+    wrap: (snippet) => `using Microsoft.EntityFrameworkCore;
+using SqlOS;
+using SqlOS.Extensions;
+var builder = WebApplication.CreateBuilder(args);
+var connectionString = "Host=localhost;Database=acme;Username=postgres;Password=postgres";
+${snippet}
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : SqlOSDbContext<AppDbContext>(options);`,
+  },
+  {
     name: "customer-role creation and grant", relativePath: "web/content/docs/fga/roles.mdx",
     heading: "## Customer-owned roles", marker: "var role = await roles.CreateAsync",
     wrap: (snippet) => `using SqlOS.Fga.Services;

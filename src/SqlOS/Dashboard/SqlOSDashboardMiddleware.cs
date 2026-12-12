@@ -22,6 +22,7 @@ public sealed class SqlOSDashboardMiddleware
     private readonly string _pathPrefix;
     private readonly bool _isDevelopment;
     private readonly bool _scimEnabled;
+    private readonly bool _fgaEnabled;
     private readonly string? _scimRelativePath;
     private readonly SqlOSDashboardOptions _options;
     private readonly SqlOSDashboardSessionService _sessionService;
@@ -41,6 +42,7 @@ public sealed class SqlOSDashboardMiddleware
         _pathPrefix = pathPrefix.TrimEnd('/');
         _isDevelopment = environment.IsDevelopment();
         _scimEnabled = scimEnabled;
+        _fgaEnabled = hostOptions.Value.Fga.Enabled;
         _scimRelativePath = scimEnabled
             ? ResolveScimRelativePath(_pathPrefix, hostOptions.Value.AuthServer.ScimBasePath)
             : null;
@@ -390,7 +392,7 @@ public sealed class SqlOSDashboardMiddleware
             return true;
         }
 
-        if (IsPathOrChild(relativePath, "admin/fga"))
+        if (_fgaEnabled && IsPathOrChild(relativePath, "admin/fga"))
         {
             return IsPathOrChild(relativePath, "admin/fga/api")
                    || Path.HasExtension(relativePath);
@@ -422,7 +424,7 @@ public sealed class SqlOSDashboardMiddleware
 
         if (Path.HasExtension(relativePath)
             && (IsPathOrChild(relativePath, "admin/auth")
-                || IsPathOrChild(relativePath, "admin/fga")
+                || (_fgaEnabled && IsPathOrChild(relativePath, "admin/fga"))
                 || IsPathOrChild(relativePath, "admin/audit")
                 || IsPathOrChild(relativePath, "admin/email")
                 || IsPathOrChild(relativePath, "admin/calendar")))
@@ -455,7 +457,7 @@ public sealed class SqlOSDashboardMiddleware
         }
 
         if (IsPathOrChild(relativePath, "admin/auth")
-            || IsPathOrChild(relativePath, "admin/fga")
+            || (_fgaEnabled && IsPathOrChild(relativePath, "admin/fga"))
             || IsPathOrChild(relativePath, "admin/audit")
             || IsPathOrChild(relativePath, "admin/email")
             || IsPathOrChild(relativePath, "admin/calendar"))
@@ -507,7 +509,17 @@ public sealed class SqlOSDashboardMiddleware
         html = html.Replace("__SQL_OS_DASHBOARD_BASE_PATH_JSON__", JsonSerializer.Serialize(_pathPrefix), StringComparison.Ordinal);
         html = html.Replace(
             "__SQL_OS_DASHBOARD_CAPABILITIES_JSON__",
-            JsonSerializer.Serialize(new { scimEnabled = _scimEnabled }),
+            JsonSerializer.Serialize(new { scimEnabled = _scimEnabled, fgaEnabled = _fgaEnabled }),
+            StringComparison.Ordinal);
+        html = html.Replace(
+            "__SQL_OS_FGA_NAV_ATTRIBUTES__",
+            _fgaEnabled ? string.Empty : " hidden",
+            StringComparison.Ordinal);
+        html = html.Replace(
+            "__SQL_OS_FGA_SCRIPT__",
+            _fgaEnabled
+                ? "<script nonce=\"__SQLOS_CSP_NONCE__\" src=\"__SQL_OS_ASSET_BASE_PATH__/admin/fga/app.js\"></script>"
+                : string.Empty,
             StringComparison.Ordinal);
         html = html.Replace("__SQL_OS_ASSET_BASE_PATH__", _pathPrefix, StringComparison.Ordinal);
         html = _securityHeaders.PrepareHtml(context, html);

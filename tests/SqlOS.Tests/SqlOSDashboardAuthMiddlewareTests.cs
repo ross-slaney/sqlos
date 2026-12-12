@@ -250,11 +250,34 @@ public sealed class SqlOSDashboardAuthMiddlewareTests
         var enabled = await enabledHarness.GetDashboardAsync();
 
         disabled.StatusCode.Should().Be(StatusCodes.Status200OK);
-        disabled.Body.Should().Contain("window.__SQL_OS_CAPABILITIES__ = {\"scimEnabled\":false};");
+        disabled.Body.Should().Contain("window.__SQL_OS_CAPABILITIES__ = {\"scimEnabled\":false,\"fgaEnabled\":true};");
         enabled.StatusCode.Should().Be(StatusCodes.Status200OK);
-        enabled.Body.Should().Contain("window.__SQL_OS_CAPABILITIES__ = {\"scimEnabled\":true};");
+        enabled.Body.Should().Contain("window.__SQL_OS_CAPABILITIES__ = {\"scimEnabled\":true,\"fgaEnabled\":true};");
         enabled.Body.Should().Contain("window.__SQL_OS_BASE_PATH__ = \"/sqlos\";");
         enabled.Body.Should().NotContain("window./sqlos");
+    }
+
+    [TestMethod]
+    public async Task DashboardShell_WhenFgaIsDisabled_HidesFgaNavOmitsFgaScriptAndDoesNotServeFgaRoutes()
+    {
+        using var harness = CreateHarness(options =>
+        {
+            options.AuthMode = SqlOSDashboardAuthMode.DevelopmentOnly;
+            options.AuthorizationCallback = _ => Task.FromResult(true);
+        }, fgaEnabled: false);
+
+        var shell = await harness.GetDashboardAsync();
+        var fgaRoute = await harness.GetAsync("/sqlos/admin/fga/resources");
+        var fgaStats = await harness.GetAsync("/sqlos/admin/fga/api/stats");
+        var fgaAsset = await harness.GetAsync("/sqlos/admin/fga/app.js");
+
+        shell.StatusCode.Should().Be(StatusCodes.Status200OK);
+        shell.Body.Should().Contain("window.__SQL_OS_CAPABILITIES__ = {\"scimEnabled\":false,\"fgaEnabled\":false};");
+        shell.Body.Should().Contain("id=\"nav-group-fga\" hidden>");
+        shell.Body.Should().NotContain("/admin/fga/app.js");
+        fgaRoute.StatusCode.Should().Be(StatusCodes.Status418ImATeapot);
+        fgaStats.StatusCode.Should().Be(StatusCodes.Status418ImATeapot);
+        fgaAsset.StatusCode.Should().Be(StatusCodes.Status418ImATeapot);
     }
 
     [TestMethod]
@@ -474,7 +497,8 @@ public sealed class SqlOSDashboardAuthMiddlewareTests
 
     private static DashboardMiddlewareHarness CreateHarness(
         Action<SqlOSDashboardOptions>? configure = null,
-        bool scimEnabled = false)
+        bool scimEnabled = false,
+        bool fgaEnabled = true)
     {
         var dashboardOptions = new SqlOSDashboardOptions
         {
@@ -490,6 +514,7 @@ public sealed class SqlOSDashboardAuthMiddlewareTests
             options.UseInMemoryDatabase(databaseName));
         services.AddScoped<ISqlOSAuthServerDbContext>(sp => sp.GetRequiredService<TestSqlOSInMemoryDbContext>());
         var sqlosOptions = new SqlOSOptions();
+        sqlosOptions.Fga.Enabled = fgaEnabled;
         services.AddSingleton(Options.Create(sqlosOptions));
         services.AddSingleton(Options.Create(new SqlOSAuthServerOptions()));
         services.AddScoped<SqlOSCryptoService>();

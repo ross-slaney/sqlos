@@ -199,16 +199,37 @@ public sealed partial class SqlOSAdminService
                 }
                 break;
             case SqlOSApplicationAssignmentPrincipalTypes.Group:
+                if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+                {
+                    throw new InvalidOperationException("Application assignment principal type 'group' requires Fga.Enabled = true.");
+                }
                 var group = await _context.Set<SqlOSFgaUserGroup>().AsNoTracking().Include(x => x.Subject).SingleOrDefaultAsync(x => x.Id == request.PrincipalId, cancellationToken);
                 if (group == null || !group.IsActive) throw new InvalidOperationException($"Application assignment group '{request.PrincipalId}' was not found or is inactive.");
                 EnsureSubjectOrganization(group.Subject?.OrganizationId, request.OrganizationId, "group");
                 break;
             case SqlOSApplicationAssignmentPrincipalTypes.ServiceAccount:
+                if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+                {
+                    var machineClient = await _context.Set<SqlOSClientApplication>()
+                        .AsNoTracking()
+                        .SingleOrDefaultAsync(x => x.Id == request.PrincipalId || x.ClientId == request.PrincipalId, cancellationToken);
+                    var metadata = SqlOSMachineClientAdminService.ReadAuthOnlyMetadata(machineClient?.MetadataJson);
+                    if (machineClient == null || !metadata.MachineClient || !machineClient.IsActive || machineClient.DisabledAt != null || metadata.ExpiresAt <= DateTime.UtcNow)
+                    {
+                        throw new InvalidOperationException($"Application assignment service account '{request.PrincipalId}' was not found or is expired.");
+                    }
+                    EnsureSubjectOrganization(metadata.OrganizationId, request.OrganizationId, "service account");
+                    break;
+                }
                 var serviceAccount = await _context.Set<SqlOSFgaServiceAccount>().AsNoTracking().Include(x => x.Subject).SingleOrDefaultAsync(x => x.Id == request.PrincipalId, cancellationToken);
                 if (serviceAccount == null || serviceAccount.ExpiresAt <= DateTime.UtcNow) throw new InvalidOperationException($"Application assignment service account '{request.PrincipalId}' was not found or is expired.");
                 EnsureSubjectOrganization(serviceAccount.Subject?.OrganizationId, request.OrganizationId, "service account");
                 break;
             case SqlOSApplicationAssignmentPrincipalTypes.Agent:
+                if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+                {
+                    throw new InvalidOperationException("Application assignment principal type 'agent' requires Fga.Enabled = true.");
+                }
                 var agent = await _context.Set<SqlOSFgaAgent>().AsNoTracking().Include(x => x.Subject).SingleOrDefaultAsync(x => x.Id == request.PrincipalId, cancellationToken);
                 if (agent == null) throw new InvalidOperationException($"Application assignment agent '{request.PrincipalId}' was not found.");
                 EnsureSubjectOrganization(agent.Subject?.OrganizationId, request.OrganizationId, "agent");

@@ -45,7 +45,7 @@ protected SqlOSDbContext(DbContextOptions<TContext> options)
 | --- | --- | --- |
 | `options` | `DbContextOptions<TContext>` | EF Core options registered for the derived application context. |
 
-The base context registers SqlOS auth, email, calendar, and FGA entities in the EF model. Relational contexts also register the `dbo.fn_IsResourceAccessible` and `dbo.fn_PageNodes` table-valued functions. Its sealed `OnModelCreating` implementation invokes `OnApplicationModelCreating` for application-owned mappings, then adds a page-order table for the primary key and for every index of each `IHasResourceId` entity.
+The base context registers SqlOS auth, email, calendar, and (when `options.Fga.Enabled` is `true`, the default) FGA entities in the EF model. When FGA is enabled, relational contexts also register the `dbo.fn_IsResourceAccessible` and `dbo.fn_PageNodes` table-valued functions, and its sealed `OnModelCreating` implementation adds a page-order table for the primary key and for every index of each `IHasResourceId` entity after invoking `OnApplicationModelCreating`. When `options.Fga.Enabled = false`, `SqlOSDbContext<TContext>` and `modelBuilder.UseSqlOS(...)` automatically omit all `SqlOSFga*` and `SqlOSFgaPage_*` entities, skip FGA schema/SQL function bootstrap, and skip `SaveChanges` resource/page-order synchronization without requiring any signature or `DbContext` changes.
 
 `SaveChanges` and `SaveChangesAsync` synchronize tracked entities that implement `ISqlOSResourceEntity` into the FGA resource table before EF saves the unit of work, and rewrite the page-order entries of the rows and resources the save changes in the same transaction (see [Paginating authorized lists](/docs/guides/paginating-authorized-lists#keeping-page-orders-current)).
 
@@ -116,7 +116,7 @@ Use this overload only when `TContext` is already registered in DI. It does not 
 
 ### Exceptions
 
-`AddSqlOS` throws `InvalidOperationException` when option validation fails. Examples include an issuer path that does not match `AuthServer.BasePath`, `PublicOrigin` and issuer mismatch, password dashboard mode without a password, or incomplete email/phone provider configuration.
+`AddSqlOS` throws `InvalidOperationException` when option validation fails. Examples include an issuer path that does not match `AuthServer.BasePath`, `PublicOrigin` and issuer mismatch, password dashboard mode without a password, incomplete email/phone provider configuration, or configuring `Fga.Seed` / `app.Authorization(...)` / machine-client FGA grants while `options.Fga.Enabled` is `false`.
 
 ## UseSingleApplication
 

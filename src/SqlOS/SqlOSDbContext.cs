@@ -53,8 +53,11 @@ public abstract class SqlOSDbContext<TContext> : DbContext, ISqlOSAuthServerDbCo
         modelBuilder.UseSqlOS(Database.IsRelational() ? typeof(TContext) : null, Database.ProviderName);
         OnApplicationModelCreating(modelBuilder);
 
-        // After the application's configuration, so page orders see final columns, keys, tables and indexes.
-        SqlOSFgaPageOrders.ApplyModel(modelBuilder.Model, Database.ProviderName);
+        if (modelBuilder.Model.FindEntityType(typeof(SqlOSFgaResource)) != null)
+        {
+            // After the application's configuration, so page orders see final columns, keys, tables and indexes.
+            SqlOSFgaPageOrders.ApplyModel(modelBuilder.Model, Database.ProviderName);
+        }
     }
 
     /// <summary>

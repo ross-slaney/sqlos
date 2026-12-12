@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SqlOS.Configuration;
@@ -19,11 +20,11 @@ public sealed class SqlOSBootstrapper
     private readonly SqlOSMachineClientAdminService _machineClients;
     private readonly SqlOSSettingsService _settingsService;
     private readonly SqlOSEmailAdminService _emailAdminService;
-    private readonly SqlOSFgaSchemaInitializer _fgaSchemaInitializer;
-    private readonly SqlOSFgaFunctionInitializer _fgaFunctionInitializer;
-    private readonly SqlOSFgaHierarchyValidator _fgaHierarchyValidator;
-    private readonly SqlOSFgaSeedService _fgaSeedService;
-    private readonly ISqlOSFgaDbContext _fgaContext;
+    private readonly SqlOSFgaSchemaInitializer? _fgaSchemaInitializer;
+    private readonly SqlOSFgaFunctionInitializer? _fgaFunctionInitializer;
+    private readonly SqlOSFgaHierarchyValidator? _fgaHierarchyValidator;
+    private readonly SqlOSFgaSeedService? _fgaSeedService;
+    private readonly ISqlOSFgaDbContext? _fgaContext;
     private readonly ILogger<SqlOSBootstrapper> _logger;
 
     public SqlOSBootstrapper(
@@ -40,6 +41,38 @@ public sealed class SqlOSBootstrapper
         SqlOSFgaSeedService fgaSeedService,
         ISqlOSFgaDbContext fgaContext,
         ILogger<SqlOSBootstrapper> logger)
+        : this(
+            options,
+            authSchemaInitializer,
+            cryptoService,
+            adminService,
+            machineClients,
+            settingsService,
+            emailAdminService,
+            logger,
+            fgaSchemaInitializer,
+            fgaFunctionInitializer,
+            fgaHierarchyValidator,
+            fgaSeedService,
+            fgaContext)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public SqlOSBootstrapper(
+        IOptions<SqlOSOptions> options,
+        SqlOSSchemaInitializer authSchemaInitializer,
+        SqlOSCryptoService cryptoService,
+        SqlOSAdminService adminService,
+        SqlOSMachineClientAdminService machineClients,
+        SqlOSSettingsService settingsService,
+        SqlOSEmailAdminService emailAdminService,
+        ILogger<SqlOSBootstrapper> logger,
+        SqlOSFgaSchemaInitializer? fgaSchemaInitializer = null,
+        SqlOSFgaFunctionInitializer? fgaFunctionInitializer = null,
+        SqlOSFgaHierarchyValidator? fgaHierarchyValidator = null,
+        SqlOSFgaSeedService? fgaSeedService = null,
+        ISqlOSFgaDbContext? fgaContext = null)
     {
         _options = options.Value;
         _authSchemaInitializer = authSchemaInitializer;
@@ -70,26 +103,35 @@ public sealed class SqlOSBootstrapper
         await _settingsService.UpsertSeededMfaSettingsAsync(cancellationToken);
         await _emailAdminService.EnsureBuiltInTemplatesAsync(cancellationToken);
 
-        // Application access seeds may reference FGA groups, service accounts, agents, and roles.
-        // Make those stable principals available before client policy reconciliation.
-        await _fgaSchemaInitializer.EnsureSchemaAsync(cancellationToken);
-        if (_options.Fga.InitializeFunctions)
+        if (_options.Fga.Enabled)
         {
-            await _fgaFunctionInitializer.EnsureFunctionsExistAsync(cancellationToken);
-        }
+            // Application access seeds may reference FGA groups, service accounts, agents, and roles.
+            // Make those stable principals available before client policy reconciliation.
+            if (_fgaSchemaInitializer != null)
+            {
+                await _fgaSchemaInitializer.EnsureSchemaAsync(cancellationToken);
+            }
 
-        // Log indexes that got no page order, and fill the entry table of a new page order whose application table has rows.
-        if (_fgaContext is DbContext fgaDbContext)
-        {
-            await SqlOSFgaPageOrderMaintenance.ReconcileAsync(fgaDbContext, _logger, cancellationToken);
-        }
-        if (_options.Fga.SeedCoreData)
-        {
-            await _fgaSeedService.SeedCoreAsync(cancellationToken);
-        }
-        if (_options.Fga.StartupSeedData != null)
-        {
-            await _fgaSeedService.SeedAuthorizationDataAsync(_options.Fga.StartupSeedData, cancellationToken);
+            if (_options.Fga.InitializeFunctions && _fgaFunctionInitializer != null)
+            {
+                await _fgaFunctionInitializer.EnsureFunctionsExistAsync(cancellationToken);
+            }
+
+            // Log indexes that got no page order, and fill the entry table of a new page order whose application table has rows.
+            if (_fgaContext is DbContext fgaDbContext)
+            {
+                await SqlOSFgaPageOrderMaintenance.ReconcileAsync(fgaDbContext, _logger, cancellationToken);
+            }
+
+            if (_options.Fga.SeedCoreData && _fgaSeedService != null)
+            {
+                await _fgaSeedService.SeedCoreAsync(cancellationToken);
+            }
+
+            if (_options.Fga.StartupSeedData != null && _fgaSeedService != null)
+            {
+                await _fgaSeedService.SeedAuthorizationDataAsync(_options.Fga.StartupSeedData, cancellationToken);
+            }
         }
 
         await _adminService.UpsertSeededClientsAsync(cancellationToken);
@@ -108,7 +150,10 @@ public sealed class SqlOSBootstrapper
 
         await _adminService.ReconcileDisabledScimManagedGrantsAsync(cancellationToken);
 
-        await _fgaHierarchyValidator.ValidateExistingDataAsync(cancellationToken);
+        if (_options.Fga.Enabled && _fgaHierarchyValidator != null)
+        {
+            await _fgaHierarchyValidator.ValidateExistingDataAsync(cancellationToken);
+        }
 
         _logger.LogInformation("SqlOS initialization complete.");
     }

@@ -13,6 +13,7 @@ using SqlOS.AuthServer.Security;
 using SqlOS.Calendar.Interfaces;
 using SqlOS.Calendar.Services;
 using SqlOS.Dashboard;
+using SqlOS.Database;
 using SqlOS.Email.Configuration;
 using SqlOS.Email.Interfaces;
 using SqlOS.Email.Services;
@@ -68,8 +69,12 @@ public static class ServiceCollectionExtensions
         });
         services.AddSingleton<SqlOSDashboardSessionService>();
 
+        services.ConfigureDbContext<TContext>(dbOptions => SqlOSModelContext.ConfigureDbContextOptions(dbOptions, options));
         services.AddScoped<ISqlOSAuthServerDbContext>(sp => sp.GetRequiredService<TContext>());
-        services.AddScoped<ISqlOSFgaDbContext>(sp => sp.GetRequiredService<TContext>());
+        if (options.Fga.Enabled)
+        {
+            services.AddScoped<ISqlOSFgaDbContext>(sp => sp.GetRequiredService<TContext>());
+        }
         services.AddScoped<SqlOSDistributedRateLimitStore>();
         services.AddScoped(sp => new SqlOSDashboardLoginThrottlingService(
             sp.GetRequiredService<SqlOSDistributedRateLimitStore>()));
@@ -142,13 +147,16 @@ public static class ServiceCollectionExtensions
         services.AddScoped<SqlOSCalendarService>();
         services.AddScoped<SqlOSCalendarSyncService>();
         services.AddScoped<SqlOSScimService>();
-        services.AddScoped<ISqlOSFgaAuthService, SqlOSFgaAuthService>();
-        services.AddScoped<ISqlOSFgaSubjectService, SqlOSFgaSubjectService>();
-        services.AddScoped<SqlOSFgaSeedService>();
-        services.AddScoped<SqlOSFgaFunctionInitializer>();
-        services.AddScoped<SqlOSFgaSchemaInitializer>();
-        services.AddScoped<SqlOSCustomRoleService>();
-        services.AddScoped<SqlOSFgaHierarchyValidator>();
+        if (options.Fga.Enabled)
+        {
+            services.AddScoped<ISqlOSFgaAuthService, SqlOSFgaAuthService>();
+            services.AddScoped<ISqlOSFgaSubjectService, SqlOSFgaSubjectService>();
+            services.AddScoped<SqlOSFgaSeedService>();
+            services.AddScoped<SqlOSFgaFunctionInitializer>();
+            services.AddScoped<SqlOSFgaSchemaInitializer>();
+            services.AddScoped<SqlOSCustomRoleService>();
+            services.AddScoped<SqlOSFgaHierarchyValidator>();
+        }
         services.AddHostedService<SqlOSSigningKeyRotationService>();
         services.AddHostedService<SqlOSCalendarSyncHostedService>();
         services.AddHostedService<SqlOSBootstrapHostedService>();
