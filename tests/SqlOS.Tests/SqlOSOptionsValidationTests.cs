@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -62,6 +63,8 @@ public sealed class SqlOSOptionsValidationTests
     public void AddSqlOS_UsesTheSmtpSenders_WhenSmtpIsConfigured()
     {
         var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<TestSqlOSInMemoryDbContext>(options => options.UseInMemoryDatabase("smtp-senders"));
         services.AddSqlOS<TestSqlOSInMemoryDbContext>(options =>
         {
             options.ConfigureEmail(email => { email.Smtp.Host = "smtp.example.com"; email.FromAddress = "hello@example.com"; });
@@ -71,6 +74,11 @@ public sealed class SqlOSOptionsValidationTests
 
         provider.GetRequiredService<ISqlOSEmailSender>().Should().BeOfType<SqlOSSmtpEmailSender>().Which.IsConfigured.Should().BeTrue();
         provider.GetRequiredService<ISqlOSAuthEmailSender>().Should().BeOfType<SqlOSSmtpAuthEmailSender>().Which.IsConfigured.Should().BeTrue();
+
+        // These two make a sender of their own.
+        using var scope = provider.CreateScope();
+        scope.ServiceProvider.GetRequiredService<SqlOSDeviceAuthorizationService>().Should().NotBeNull();
+        scope.ServiceProvider.GetRequiredService<SqlOSSamlService>().Should().NotBeNull();
     }
 
     [TestMethod]

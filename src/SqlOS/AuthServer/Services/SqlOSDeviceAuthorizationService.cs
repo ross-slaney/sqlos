@@ -38,7 +38,7 @@ public sealed class SqlOSDeviceAuthorizationService
         _authService = authService;
         _cryptoService = cryptoService;
         _options = options.Value;
-        var settingsService = new SqlOSSettingsService(context, options, new SqlOSAcsAuthEmailSender(options));
+        var settingsService = new SqlOSSettingsService(context, options, SqlOSSmtpAuthEmailSender.BuiltInFor(options));
         _mfaPolicyService = mfaPolicyService ?? new SqlOSMfaPolicyService(context, settingsService, options);
         _issuerSessionService = issuerSessionService
             ?? new SqlOSIssuerSessionService(context, cryptoService, settingsService);

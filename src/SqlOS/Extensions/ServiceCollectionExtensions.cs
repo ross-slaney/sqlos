@@ -100,9 +100,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ISqlOSAuditLogService, SqlOSAuditLogService>();
         services.AddScoped<SqlOSSettingsService>();
         services.AddSingleton<ISqlOSAuthEmailSender>(sp =>
-            sp.GetRequiredService<IOptions<SqlOSAuthServerOptions>>().Value.EmailOtp.Smtp.IsConfigured
-                ? ActivatorUtilities.CreateInstance<SqlOSSmtpAuthEmailSender>(sp)
-                : ActivatorUtilities.CreateInstance<SqlOSAcsAuthEmailSender>(sp));
+            SqlOSSmtpAuthEmailSender.BuiltInFor(sp.GetRequiredService<IOptions<SqlOSAuthServerOptions>>()));
         services.AddSingleton<SqlOSAcsEmailSender>();
         services.AddSingleton<ISqlOSEmailSender>(sp =>
             sp.GetRequiredService<IOptions<SqlOSEmailOptions>>().Value.Smtp.IsConfigured
