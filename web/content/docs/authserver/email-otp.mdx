@@ -9,15 +9,16 @@ Email OTP lets users sign in or create an account with a short-lived code sent t
 
 ## Configure delivery
 
-SqlOS ships an Azure Communication Services sender. Set the connection string and verified sender address:
+SqlOS sends sign-in codes through any SMTP server, or through Azure Communication Services. Set the server, its login and the sender address:
 
 ```csharp
 builder.AddSqlOS<AppDbContext>(options =>
 {
     options.AuthServer.ConfigureEmailOtp(email =>
     {
-        email.AzureCommunicationServicesConnectionString =
-            builder.Configuration["SqlOS:EmailOtp:AzureCommunicationServicesConnectionString"];
+        email.Smtp.Host = builder.Configuration["SqlOS:EmailOtp:Smtp:Host"];
+        email.Smtp.Username = builder.Configuration["SqlOS:EmailOtp:Smtp:Username"];
+        email.Smtp.Password = builder.Configuration["SqlOS:EmailOtp:Smtp:Password"];
         email.FromAddress = builder.Configuration["SqlOS:EmailOtp:FromAddress"];
         email.ApplicationName = "Acme";
     });
@@ -27,7 +28,9 @@ builder.AddSqlOS<AppDbContext>(options =>
 For local development:
 
 ```bash
-SqlOS__EmailOtp__AzureCommunicationServicesConnectionString="<acs-connection-string>" \
+SqlOS__EmailOtp__Smtp__Host="<smtp-host>" \
+SqlOS__EmailOtp__Smtp__Username="<smtp-username>" \
+SqlOS__EmailOtp__Smtp__Password="<smtp-password>" \
 SqlOS__EmailOtp__FromAddress="no-reply@example.com" \
 dotnet run
 ```

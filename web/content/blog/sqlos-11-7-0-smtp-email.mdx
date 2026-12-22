@@ -1,0 +1,32 @@
+---
+title: "SqlOS 11.7.0: send email through any SMTP server"
+description: "Send sign-in codes, invitations and transactional email through Amazon SES, Postmark or your own mail server, and know when to retry."
+date: "2026-12-22"
+author: "Ross Slaney"
+tags: ["AuthServer", "Email", "SqlOS"]
+---
+
+SqlOS could only send email through Azure Communication Services, which Microsoft retires on September 30, 2028. SqlOS 11.7.0 also sends over SMTP, so any provider with an SMTP login works.
+
+```csharp
+options.ConfigureEmail(email =>
+{
+    email.Smtp.Host = builder.Configuration["SqlOS:Email:Smtp:Host"];
+    email.Smtp.Username = builder.Configuration["SqlOS:Email:Smtp:Username"];
+    email.Smtp.Password = builder.Configuration["SqlOS:Email:Smtp:Password"];
+    email.FromAddress = "Acme <hello@example.com>";
+});
+```
+
+- **Sign-in codes too.** `AuthServer.ConfigureEmailOtp(...)` takes the same `Smtp` settings.
+- **Encrypted by default.** A server that doesn't offer TLS is refused, and startup fails if a username and password are set without it.
+- **Know when to retry.** `SqlOSSendEmailResult.RetryLater` is `true` when the provider refused for now, such as over its sending limit. It works for SMTP and for Azure.
+
+## Upgrade
+
+```bash
+dotnet add package SqlOS --version 11.7.0
+npm install @sqlos/headless@11.7.0
+```
+
+Azure settings keep working and there is no schema change. Read [Transactional email](/docs/guides/transactional-email) for the settings.

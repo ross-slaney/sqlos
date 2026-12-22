@@ -2,9 +2,9 @@
 
 SqlOS Email OTP provides passwordless email-code login and signup across hosted AuthPage, headless UI, and backend SDK usage. For email-link sign-in without a code entry step, see [Magic Link](MAGIC_LINK.md).
 
-## Azure Communication Services
+## Email provider
 
-Provision ACS Email with:
+Sign-in codes go through any SMTP server, such as Amazon SES or Postmark. To use Azure Communication Services instead, set `AzureCommunicationServicesConnectionString` in place of the `Smtp` settings below. This provisions it:
 
 ```bash
 AZURE_SUBSCRIPTION_ID=<subscription-id> \
@@ -20,7 +20,9 @@ ACS_EMAIL_SENDER_DISPLAY_NAME="Example" \
 Set runtime configuration:
 
 ```bash
-SqlOS__EmailOtp__AzureCommunicationServicesConnectionString=<acs-connection-string>
+SqlOS__EmailOtp__Smtp__Host=<smtp-host>
+SqlOS__EmailOtp__Smtp__Username=<smtp-username>
+SqlOS__EmailOtp__Smtp__Password=<smtp-password>
 SqlOS__EmailOtp__FromAddress=no-reply@example.com
 ```
 
@@ -29,8 +31,9 @@ builder.AddSqlOS<AppDbContext>(options =>
 {
     options.AuthServer.ConfigureEmailOtp(email =>
     {
-        email.AzureCommunicationServicesConnectionString =
-            builder.Configuration["SqlOS:EmailOtp:AzureCommunicationServicesConnectionString"];
+        email.Smtp.Host = builder.Configuration["SqlOS:EmailOtp:Smtp:Host"];
+        email.Smtp.Username = builder.Configuration["SqlOS:EmailOtp:Smtp:Username"];
+        email.Smtp.Password = builder.Configuration["SqlOS:EmailOtp:Smtp:Password"];
         email.FromAddress = builder.Configuration["SqlOS:EmailOtp:FromAddress"];
         email.ApplicationName = "ChecklistSquad";
     });

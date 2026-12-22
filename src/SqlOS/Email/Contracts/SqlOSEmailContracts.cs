@@ -14,7 +14,14 @@ public sealed record SqlOSSendEmailResult(
     string TemplateKey,
     int TemplateVersion,
     string? ProviderMessageId,
-    string? SanitizedError);
+    string? SanitizedError)
+{
+    /// <summary>
+    /// The provider refused for now, for example because the account is over its sending limit. Nothing is
+    /// wrong with the email. Send it again later, with a new idempotency key if you use one.
+    /// </summary>
+    public bool RetryLater { get; init; }
+}
 
 public sealed record SqlOSRenderedEmailPreview(
     string Subject,

@@ -205,8 +205,9 @@ options.AuthServer.SeedDeviceFlowClient(
 ```csharp
 options.AuthServer.ConfigureEmailOtp(email =>
 {
-    email.AzureCommunicationServicesConnectionString =
-        builder.Configuration["SqlOS:EmailOtp:AzureCommunicationServicesConnectionString"];
+    email.Smtp.Host = builder.Configuration["SqlOS:EmailOtp:Smtp:Host"];
+    email.Smtp.Username = builder.Configuration["SqlOS:EmailOtp:Smtp:Username"];
+    email.Smtp.Password = builder.Configuration["SqlOS:EmailOtp:Smtp:Password"];
     email.FromAddress = builder.Configuration["SqlOS:EmailOtp:FromAddress"];
     email.ApplicationName = "My App";
 });
