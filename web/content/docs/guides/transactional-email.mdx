@@ -17,7 +17,7 @@ order: 1
 <Callout type="info" title="Prerequisites">
   - SqlOS is registered with `AddSqlOS<TContext>()`
   - The host can open the password-protected SqlOS dashboard
-  - Azure Communication Services Email is configured, or the host has registered its own `ISqlOSEmailSender`
+  - An SMTP server or Azure Communication Services Email is configured, or the host has registered its own `ISqlOSEmailSender`
 </Callout>
 
 ## Goal
@@ -33,15 +33,16 @@ When an order ships, your application should:
 
 ## 1. Configure delivery
 
-SqlOS includes an Azure Communication Services Email sender. Read its credentials from user secrets in development and a managed secret store in production:
+SqlOS sends through any SMTP server, such as Amazon SES, Postmark or your own. Read its credentials from user secrets in development and a managed secret store in production:
 
 ```csharp
 builder.AddSqlOS<AppDbContext>(options =>
 {
     options.ConfigureEmail(email =>
     {
-        email.AzureCommunicationServicesConnectionString =
-            builder.Configuration["SqlOS:Email:AzureCommunicationServicesConnectionString"];
+        email.Smtp.Host = builder.Configuration["SqlOS:Email:Smtp:Host"];
+        email.Smtp.Username = builder.Configuration["SqlOS:Email:Smtp:Username"];
+        email.Smtp.Password = builder.Configuration["SqlOS:Email:Smtp:Password"];
         email.FromAddress =
             builder.Configuration["SqlOS:Email:FromAddress"];
 
@@ -52,9 +53,13 @@ builder.AddSqlOS<AppDbContext>(options =>
 });
 ```
 
-Never commit the connection string. `scripts/azure/setup-acs-email.sh` can provision the Azure resources and DNS verification records.
+Never commit the password. The port is 587 with STARTTLS unless you set `Smtp.Port`; 465 uses TLS from the start. The connection must be encrypted. For a local test server such as Mailpit, set `Smtp.RequireTls = false` and leave the username and password empty.
 
-If Azure Communication Services is not the right provider, register an application-owned `ISqlOSEmailSender`. The template, validation, idempotency, delivery-history, and dashboard behavior remain the same.
+When the server refuses an email for now, such as Amazon SES over its sending limit, `SqlOSSendEmailResult.RetryLater` is `true`. Send it again later with a new idempotency key.
+
+To send through Azure Communication Services Email, set `AzureCommunicationServicesConnectionString` and leave `Smtp` empty. `scripts/azure/setup-acs-email.sh` can provision the Azure resources and DNS verification records. Microsoft retires that service on September 30, 2028.
+
+If neither fits, register an application-owned `ISqlOSEmailSender`. The template, validation, idempotency, delivery-history, and dashboard behavior remain the same.
 
 <Callout type="warning" title="Retention is a policy value, not a cleanup job">
   `DeliveryRetention` declares the host's intended retention period and is validated at startup, but the current service does not read it to delete old rows. Implement a reviewed cleanup job if the policy must be enforced automatically.

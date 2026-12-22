@@ -77,7 +77,7 @@ public sealed class SqlOSSamlService
         _authorizationServerService = authorizationServerService;
         _mfaPolicyService = mfaPolicyService ?? new SqlOSMfaPolicyService(
             context,
-            new SqlOSSettingsService(context, options, new SqlOSAcsAuthEmailSender(options)),
+            new SqlOSSettingsService(context, options, SqlOSSmtpAuthEmailSender.BuiltInFor(options)),
             options);
     }
 

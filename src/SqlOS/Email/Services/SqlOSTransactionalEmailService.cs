@@ -140,7 +140,8 @@ public sealed class SqlOSTransactionalEmailService : ISqlOSTransactionalEmailSer
                 delivery.TemplateKey,
                 recipient,
                 sanitizedError);
-            return await MarkFailedAsync(delivery, sanitizedError, cancellationToken);
+            var failed = await MarkFailedAsync(delivery, sanitizedError, cancellationToken);
+            return failed with { RetryLater = IsRetryLater(ex) };
         }
     }
 
@@ -254,6 +255,10 @@ public sealed class SqlOSTransactionalEmailService : ISqlOSTransactionalEmailSer
 
         return TrimTo($"Email delivery failed: {BuildProviderExceptionSummary(exception)}", 500);
     }
+
+    private static bool IsRetryLater(Exception exception)
+        => FindRequestFailedException(exception)?.Status == 429
+            || EnumerateExceptions(exception).Any(SqlOSSmtpTransport.IsRetryLater);
 
     private static RequestFailedException? FindRequestFailedException(Exception exception)
         => EnumerateExceptions(exception).OfType<RequestFailedException>().FirstOrDefault();

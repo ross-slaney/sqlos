@@ -2,22 +2,42 @@
 
 SqlOS transactional email provides audited, template-key based delivery for both host application messages and built-in AuthServer messages. Every SqlOS implementation automatically gets built-in templates for Email OTP, magic links, organization invitations, and password reset emails during startup.
 
-## ACS setup
+## SMTP setup
 
-Configure Azure Communication Services Email with a verified sender:
+Any provider with an SMTP login works, such as Amazon SES, Postmark or your own mail server:
 
 ```csharp
 builder.AddSqlOS<AppDbContext>(options =>
 {
     options.ConfigureEmail(email =>
     {
-        email.AzureCommunicationServicesConnectionString =
-            builder.Configuration["SqlOS:Email:AzureCommunicationServicesConnectionString"];
+        email.Smtp.Host = builder.Configuration["SqlOS:Email:Smtp:Host"];
+        email.Smtp.Username = builder.Configuration["SqlOS:Email:Smtp:Username"];
+        email.Smtp.Password = builder.Configuration["SqlOS:Email:Smtp:Password"];
         email.FromAddress =
             builder.Configuration["SqlOS:Email:FromAddress"];
     });
 });
 ```
+
+The port is 587 with STARTTLS unless you set `Smtp.Port`; 465 uses TLS from the start. The connection must be encrypted. For a local test server such as Mailpit, set `Smtp.RequireTls = false` and leave the username and password empty.
+
+When the server refuses an email for now, such as Amazon SES over its sending limit, `SqlOSSendEmailResult.RetryLater` is `true`. Send it again later with a new idempotency key.
+
+## Azure Communication Services setup
+
+To send through Azure instead, set the connection string and leave `Smtp` empty. Startup fails if both are set.
+
+```csharp
+options.ConfigureEmail(email =>
+{
+    email.AzureCommunicationServicesConnectionString =
+        builder.Configuration["SqlOS:Email:AzureCommunicationServicesConnectionString"];
+    email.FromAddress = builder.Configuration["SqlOS:Email:FromAddress"];
+});
+```
+
+Microsoft retires Azure Communication Services Email on September 30, 2028.
 
 The same ACS provisioning script used for Email OTP can create the email domain and sender:
 
@@ -66,6 +86,6 @@ Use `options.Email.DeliveryRetention` as the retention policy value for host cle
 
 Email OTP, magic links, organization invitations, and password reset emails use the built-in transactional templates when transactional delivery is configured. Their rendered bodies are suppressed in delivery history because they contain codes or token-bearing links.
 
-Upgrade behavior is additive for normal AuthServer email configuration. Existing `AuthServer.ConfigureEmailOtp(...)` ACS settings continue to work; configuring `options.Email` is optional unless you want separate transactional email credentials.
+Upgrade behavior is additive for normal AuthServer email configuration. Existing `AuthServer.ConfigureEmailOtp(...)` settings continue to work; configuring `options.Email` is optional unless you want separate transactional email credentials.
 
-Existing custom `BuildMessage` hooks still send through `ISqlOSAuthEmailSender`. Existing custom `ISqlOSAuthEmailSender` implementations also remain usable as the default rendered-template sender when no `options.Email` ACS sender is configured. Hosts that want a separate provider for all transactional templates can register `ISqlOSEmailSender` directly.
+Existing custom `BuildMessage` hooks still send through `ISqlOSAuthEmailSender`. Existing custom `ISqlOSAuthEmailSender` implementations also remain usable as the default rendered-template sender when `options.Email` has no provider configured. Hosts that want a separate provider for all transactional templates can register `ISqlOSEmailSender` directly.

@@ -1,10 +1,15 @@
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SqlOS.AuthServer.Configuration;
+using SqlOS.AuthServer.Interfaces;
+using SqlOS.AuthServer.Services;
 using SqlOS.Configuration;
+using SqlOS.Email.Configuration;
 using SqlOS.Email.Interfaces;
+using SqlOS.Email.Services;
 using SqlOS.Extensions;
 using SqlOS.Tests.Infrastructure;
 
@@ -13,6 +18,80 @@ namespace SqlOS.Tests;
 [TestClass]
 public sealed class SqlOSOptionsValidationTests
 {
+    [DataTestMethod]
+    [DataRow("host-without-from", "*FromAddress is required when Smtp.Host is set*")]
+    [DataRow("from-without-provider", "*requires FromAddress together with either Smtp.Host or AzureCommunicationServicesConnectionString*")]
+    [DataRow("login-without-host", "*Smtp.Host is required when Smtp.Username or Smtp.Password is set*")]
+    [DataRow("username-without-password", "*requires both Smtp.Username and Smtp.Password when either is set*")]
+    [DataRow("login-without-tls", "*Smtp.RequireTls must stay on when Smtp.Username is set*")]
+    [DataRow("both-providers", "*accepts Smtp.Host or AzureCommunicationServicesConnectionString, not both*")]
+    [DataRow("bad-port", "*Smtp.Port must be between 1 and 65535*")]
+    [DataRow("bad-timeout", "*Smtp.Timeout must be greater than zero*")]
+    public void AddSqlOS_Throws_WhenSmtpSettingsAreIncomplete(string problem, string message)
+    {
+        // The two places that send email share one set of rules.
+        Action transactional = () => new ServiceCollection().AddSqlOS<TestSqlOSInMemoryDbContext>(options =>
+            options.ConfigureEmail(email => email.FromAddress = Break(email.Smtp, value => email.AzureCommunicationServicesConnectionString = value)));
+        Action signIn = () => new ServiceCollection().AddSqlOS<TestSqlOSInMemoryDbContext>(options =>
+            options.AuthServer.ConfigureEmailOtp(email => email.FromAddress = Break(email.Smtp, value => email.AzureCommunicationServicesConnectionString = value)));
+
+        transactional.Should().Throw<InvalidOperationException>().WithMessage(message);
+        signIn.Should().Throw<InvalidOperationException>().WithMessage(message);
+
+        string? Break(SqlOSSmtpOptions smtp, Action<string> setAzure)
+        {
+            smtp.Host = "smtp.example.com";
+            smtp.Username = "user";
+            smtp.Password = "password";
+            switch (problem)
+            {
+                case "host-without-from": return null;
+                case "from-without-provider": smtp.Host = smtp.Username = smtp.Password = null; break;
+                case "login-without-host": smtp.Host = null; return null;
+                case "username-without-password": smtp.Password = null; break;
+                case "login-without-tls": smtp.RequireTls = false; break;
+                case "both-providers": setAzure("endpoint=https://example.communication.azure.com/;accesskey=a2V5"); break;
+                case "bad-port": smtp.Port = 0; break;
+                case "bad-timeout": smtp.Timeout = TimeSpan.Zero; break;
+            }
+
+            return "hello@example.com";
+        }
+    }
+
+    [TestMethod]
+    public void AddSqlOS_UsesTheSmtpSenders_WhenSmtpIsConfigured()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<TestSqlOSInMemoryDbContext>(options => options.UseInMemoryDatabase("smtp-senders"));
+        services.AddSqlOS<TestSqlOSInMemoryDbContext>(options =>
+        {
+            options.ConfigureEmail(email => { email.Smtp.Host = "smtp.example.com"; email.FromAddress = "hello@example.com"; });
+            options.AuthServer.ConfigureEmailOtp(email => { email.Smtp.Host = "smtp.example.com"; email.FromAddress = "hello@example.com"; });
+        });
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<ISqlOSEmailSender>().Should().BeOfType<SqlOSSmtpEmailSender>().Which.IsConfigured.Should().BeTrue();
+        provider.GetRequiredService<ISqlOSAuthEmailSender>().Should().BeOfType<SqlOSSmtpAuthEmailSender>().Which.IsConfigured.Should().BeTrue();
+
+        // These two make a sender of their own.
+        using var scope = provider.CreateScope();
+        scope.ServiceProvider.GetRequiredService<SqlOSDeviceAuthorizationService>().Should().NotBeNull();
+        scope.ServiceProvider.GetRequiredService<SqlOSSamlService>().Should().NotBeNull();
+    }
+
+    [TestMethod]
+    public void AddSqlOS_KeepsTheAzureSenders_WhenSmtpIsNotConfigured()
+    {
+        var services = new ServiceCollection();
+        services.AddSqlOS<TestSqlOSInMemoryDbContext>(_ => { });
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<ISqlOSEmailSender>().Should().BeOfType<SqlOSDefaultEmailSender>();
+        provider.GetRequiredService<ISqlOSAuthEmailSender>().Should().BeOfType<SqlOSAcsAuthEmailSender>();
+    }
+
     [TestMethod]
     public void AddSqlOS_Throws_WhenDashboardPasswordModeHasNoPassword()
     {

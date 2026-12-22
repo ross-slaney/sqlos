@@ -103,7 +103,7 @@ public sealed class SqlOSOtpAdminService
             string? providerStatus = null;
             if (normalizedMethod == "email")
             {
-                provider = _options.EmailOtp.BuildMessage == null ? "azure_communication_services" : "custom_email_sender";
+                provider = EmailProvider;
                 await _emailSender.SendAsync(new SqlOSAuthEmailMessage(
                     normalizedDestination,
                     $"{_options.EmailOtp.ApplicationName} delivery test",
@@ -132,9 +132,16 @@ public sealed class SqlOSOtpAdminService
         }
     }
 
+    private string EmailProvider
+        => _options.EmailOtp.BuildMessage != null ? "custom_email_sender"
+            : _options.EmailOtp.Smtp.IsConfigured ? "smtp"
+            : "azure_communication_services";
+
     private SqlOSOtpMethodReadiness BuildEmailStatus(bool enabled, IReadOnlyList<string> reasons)
-        => new("email", enabled, reasons.Count == 0, _options.EmailOtp.BuildMessage == null ? "azure_communication_services" : "custom_email_sender",
-            reasons, ["SqlOS:EmailOtp:AzureCommunicationServicesConnectionString", "SqlOS:EmailOtp:FromAddress"],
+        => new("email", enabled, reasons.Count == 0, EmailProvider,
+            reasons, _options.EmailOtp.Smtp.IsConfigured
+                ? ["SqlOS:EmailOtp:Smtp:Host", "SqlOS:EmailOtp:Smtp:Username", "SqlOS:EmailOtp:Smtp:Password", "SqlOS:EmailOtp:FromAddress"]
+                : ["SqlOS:EmailOtp:AzureCommunicationServicesConnectionString", "SqlOS:EmailOtp:FromAddress"],
             new Dictionary<string, object?>
             {
                 ["fromAddress"] = MaskEmail(_options.EmailOtp.FromAddress),

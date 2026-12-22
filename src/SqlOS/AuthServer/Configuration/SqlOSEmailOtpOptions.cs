@@ -1,10 +1,15 @@
 namespace SqlOS.AuthServer.Configuration;
 
 using SqlOS.AuthServer.Interfaces;
+using SqlOS.Email.Configuration;
 
 public sealed class SqlOSEmailOtpOptions
 {
     public string? AzureCommunicationServicesConnectionString { get; set; }
+
+    /// <summary>Sends over SMTP. Set this or the Azure connection string, not both.</summary>
+    public SqlOSSmtpOptions Smtp { get; } = new();
+
     public string? FromAddress { get; set; }
     public string Subject { get; set; } = "Your SqlOS sign-in code";
     public string ApplicationName { get; set; } = "SqlOS";
@@ -18,7 +23,7 @@ public sealed class SqlOSEmailOtpOptions
     public Func<SqlOSEmailOtpMessageContext, SqlOSAuthEmailMessage>? BuildMessage { get; set; }
 
     public bool IsConfigured
-        => !string.IsNullOrWhiteSpace(AzureCommunicationServicesConnectionString)
+        => (Smtp.IsConfigured || !string.IsNullOrWhiteSpace(AzureCommunicationServicesConnectionString))
             && !string.IsNullOrWhiteSpace(FromAddress);
 }
 

@@ -99,9 +99,13 @@ public static class ServiceCollectionExtensions
         });
         services.AddScoped<ISqlOSAuditLogService, SqlOSAuditLogService>();
         services.AddScoped<SqlOSSettingsService>();
-        services.AddSingleton<ISqlOSAuthEmailSender, SqlOSAcsAuthEmailSender>();
+        services.AddSingleton<ISqlOSAuthEmailSender>(sp =>
+            SqlOSSmtpAuthEmailSender.BuiltInFor(sp.GetRequiredService<IOptions<SqlOSAuthServerOptions>>()));
         services.AddSingleton<SqlOSAcsEmailSender>();
-        services.AddSingleton<ISqlOSEmailSender, SqlOSDefaultEmailSender>();
+        services.AddSingleton<ISqlOSEmailSender>(sp =>
+            sp.GetRequiredService<IOptions<SqlOSEmailOptions>>().Value.Smtp.IsConfigured
+                ? ActivatorUtilities.CreateInstance<SqlOSSmtpEmailSender>(sp)
+                : ActivatorUtilities.CreateInstance<SqlOSDefaultEmailSender>(sp));
         services.AddSingleton<SqlOSEmailTemplateRenderer>();
         services.AddScoped<ISqlOSTransactionalEmailService, SqlOSTransactionalEmailService>();
         services.AddScoped<SqlOSEmailAdminService>();

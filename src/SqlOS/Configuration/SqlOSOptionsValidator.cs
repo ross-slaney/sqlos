@@ -661,13 +661,7 @@ internal static class SqlOSOptionsValidator
 
     private static void ValidateEmailOtpOptions(SqlOSEmailOtpOptions options, List<string> errors)
     {
-        var hasConnectionString = !string.IsNullOrWhiteSpace(options.AzureCommunicationServicesConnectionString);
-        var hasFromAddress = !string.IsNullOrWhiteSpace(options.FromAddress);
-
-        if (hasConnectionString != hasFromAddress)
-        {
-            errors.Add("AuthServer.EmailOtp requires both AzureCommunicationServicesConnectionString and FromAddress when either is set.");
-        }
+        ValidateEmailProvider("AuthServer.EmailOtp", options.AzureCommunicationServicesConnectionString, options.Smtp, options.FromAddress, errors);
 
         if (options.CodeLength < 4 || options.CodeLength > 8)
         {
@@ -817,15 +811,66 @@ internal static class SqlOSOptionsValidator
         }
     }
 
+    private static void ValidateEmailProvider(
+        string section,
+        string? azureConnectionString,
+        SqlOSSmtpOptions smtp,
+        string? fromAddress,
+        List<string> errors)
+    {
+        var hasFromAddress = !string.IsNullOrWhiteSpace(fromAddress);
+        var hasUsername = !string.IsNullOrWhiteSpace(smtp.Username);
+        var hasPassword = !string.IsNullOrWhiteSpace(smtp.Password);
+
+        if (!smtp.IsConfigured)
+        {
+            if (hasUsername || hasPassword)
+            {
+                errors.Add($"{section}.Smtp.Host is required when Smtp.Username or Smtp.Password is set.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(azureConnectionString) != hasFromAddress)
+            {
+                errors.Add($"{section} requires FromAddress together with either Smtp.Host or AzureCommunicationServicesConnectionString.");
+            }
+
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(azureConnectionString))
+        {
+            errors.Add($"{section} accepts Smtp.Host or AzureCommunicationServicesConnectionString, not both.");
+        }
+
+        if (!hasFromAddress)
+        {
+            errors.Add($"{section}.FromAddress is required when Smtp.Host is set.");
+        }
+
+        if (smtp.Port is < 1 or > 65535)
+        {
+            errors.Add($"{section}.Smtp.Port must be between 1 and 65535.");
+        }
+
+        if (hasUsername != hasPassword)
+        {
+            errors.Add($"{section} requires both Smtp.Username and Smtp.Password when either is set.");
+        }
+
+        if (hasUsername && !smtp.RequireTls)
+        {
+            errors.Add($"{section}.Smtp.RequireTls must stay on when Smtp.Username is set.");
+        }
+
+        if (smtp.Timeout <= TimeSpan.Zero)
+        {
+            errors.Add($"{section}.Smtp.Timeout must be greater than zero.");
+        }
+    }
+
     private static void ValidateEmailOptions(SqlOSEmailOptions options, List<string> errors)
     {
-        var hasConnectionString = !string.IsNullOrWhiteSpace(options.AzureCommunicationServicesConnectionString);
-        var hasFromAddress = !string.IsNullOrWhiteSpace(options.FromAddress);
-
-        if (hasConnectionString != hasFromAddress)
-        {
-            errors.Add("Email requires both AzureCommunicationServicesConnectionString and FromAddress when either is set.");
-        }
+        ValidateEmailProvider("Email", options.AzureCommunicationServicesConnectionString, options.Smtp, options.FromAddress, errors);
 
         if (options.DeliveryRetention <= TimeSpan.Zero)
         {

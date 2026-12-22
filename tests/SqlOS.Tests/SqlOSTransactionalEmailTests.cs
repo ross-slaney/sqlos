@@ -168,6 +168,52 @@ public sealed class SqlOSTransactionalEmailTests
         result.SanitizedError.Should().Contain("sender domain is not linked");
     }
 
+    [DataTestMethod]
+    [DataRow(429, true)]
+    [DataRow(400, false)]
+    public async Task TransactionalEmail_AzureFailure_SaysWhetherToRetryLater(int status, bool retryLater)
+    {
+        using var context = CreateContext();
+        var sender = new FakeTransactionalEmailSender { ExceptionOnSend = new RequestFailedException(status, "Refused.") };
+        var service = CreateEmailService(context, sender);
+        await AddTemplateAsync(context, "order-azure-limit");
+
+        var result = await service.SendAsync(new SqlOSSendEmailRequest(
+            "order-azure-limit",
+            "user@example.com",
+            new Dictionary<string, object?> { ["orderId"] = "123", ["trackingUrl"] = "https://tracking.example.test/123" }));
+
+        result.Status.Should().Be(SqlOSEmailDeliveryStatuses.Failed);
+        result.RetryLater.Should().Be(retryLater);
+    }
+
+    [DataTestMethod]
+    [DataRow("454 Throttling failure: Maximum sending rate exceeded.", true)]
+    [DataRow("554 Message rejected: Email address is not verified.", false)]
+    public async Task TransactionalEmail_SmtpFailure_SaysWhetherToRetryLater(string reply, bool retryLater)
+    {
+        using var context = CreateContext();
+        using var server = new FakeSmtpServer { DataReply = reply };
+        var options = Options.Create(new SqlOSEmailOptions { FromAddress = "hello@example.com" });
+        server.Configure(options.Value.Smtp);
+        var service = new SqlOSTransactionalEmailService(
+            context,
+            TestCryptoService.Create(context, Options.Create(new SqlOSAuthServerOptions())),
+            new SqlOSSmtpEmailSender(options),
+            new SqlOSEmailTemplateRenderer(),
+            options);
+        await AddTemplateAsync(context, "order-smtp-refused");
+
+        var result = await service.SendAsync(new SqlOSSendEmailRequest(
+            "order-smtp-refused",
+            "user@example.com",
+            new Dictionary<string, object?> { ["orderId"] = "123", ["trackingUrl"] = "https://tracking.example.test/123" }));
+
+        result.Status.Should().Be(SqlOSEmailDeliveryStatuses.Failed);
+        result.RetryLater.Should().Be(retryLater);
+        result.SanitizedError.Should().Contain(reply[4..]);
+    }
+
     [TestMethod]
     public async Task TransactionalEmail_WrappedAzureSendFailure_RecordsProviderReason()
     {

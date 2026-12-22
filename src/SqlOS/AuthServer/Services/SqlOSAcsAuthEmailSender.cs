@@ -15,13 +15,14 @@ public sealed class SqlOSAcsAuthEmailSender : ISqlOSAuthEmailSender
     {
         _options = options.Value.EmailOtp;
 
-        if (_options.IsConfigured)
+        if (!string.IsNullOrWhiteSpace(_options.AzureCommunicationServicesConnectionString)
+            && !string.IsNullOrWhiteSpace(_options.FromAddress))
         {
             _client = new EmailClient(_options.AzureCommunicationServicesConnectionString!);
         }
     }
 
-    public bool IsConfigured => _options.IsConfigured && _client != null;
+    public bool IsConfigured => _client != null;
 
     public async Task SendAsync(SqlOSAuthEmailMessage message, CancellationToken cancellationToken = default)
     {
