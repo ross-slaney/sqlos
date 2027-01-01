@@ -1,0 +1,49 @@
+---
+title: "SqlOS 11.7.1: Require SSO holds on every sign-in path"
+description: "The direct sign-in APIs now refuse a person whom home realm discovery sends to SSO, so Require SSO for existing members cannot be skipped with a password, an emailed code or an emailed link."
+date: "2026-12-31"
+author: "Ross Slaney"
+tags: ["AuthServer", "SAML", "Security", "SqlOS"]
+---
+
+A SAML connection has a setting called **Require SSO for existing members**. When it is on, a member of that organization should only be able to sign in through the organization's identity provider.
+
+The hosted pages and the headless API already followed it. They ask [home realm discovery](/docs/authserver/home-realm-discovery) about the email address, and they redirect the person to the identity provider before they check a password or send a code or link.
+
+The direct sign-in APIs did not ask. These are the routes that return tokens in the response body, such as `POST /sqlos/auth/email-otp/start` and `POST /sqlos/auth/password/login`, and the matching `SqlOSAuthService` methods. A first-party client could start an emailed code for a member who must use SSO, and then verify it and get tokens. So anyone who could read that member's mailbox could sign in without the identity provider.
+
+## What changed
+
+SqlOS 11.7.1 runs the same discovery on every direct sign-in step that knows the person's email address. When discovery sends the address to SSO, the step refuses:
+
+```json
+{ "error": "sso_required", "message": "This email address must sign in with single sign-on." }
+```
+
+The status is `400`, and the service methods throw `SqlOSPublicAuthException` with the same error. The refusal comes before SqlOS checks a password, sends a code or link, creates a challenge or an account, or issues a session. It covers:
+
+- `POST /sqlos/auth/password/login` and `POST /sqlos/auth/signup`
+- `POST /sqlos/auth/email-otp/start` and `POST /sqlos/auth/magic-link/start`
+- the email-code signup and invitation signup methods of `SqlOSAuthService`
+- the completing calls: `/email-otp/verify`, `/magic-link/complete`, `/select-organization` and the `/mfa/challenge/*` completions
+
+The completing calls check again. A code, a link or a pending step that was issued before the organization turned the policy on is refused when it is used, and a refused code or link is left unused.
+
+Each refusal records one `oauth.direct_login.sso_required` audit event with the organization, the connection and the request route.
+
+A person whom discovery does not send to SSO signs in exactly as before. Phone codes and social sign-in carry no email address for discovery to look up, so they are unchanged on every path.
+
+## What to check in your app
+
+If your app calls the direct sign-in APIs, handle `sso_required` by sending the person through `/authorize`, with the hosted pages or with your own headless UI. That path redirects them to their identity provider.
+
+Sessions that were issued before you upgrade keep working until they expire or you revoke them.
+
+## Upgrade
+
+```bash
+dotnet add package SqlOS --version 11.7.1
+npm install @sqlos/headless@11.7.1
+```
+
+There's no schema change and no new setting. The docs are in [Direct sign-in follows Require SSO](/docs/authserver/clients#direct-sign-in-follows-require-sso) and [SAML SSO](/docs/authserver/saml-sso#enrollment-policy).
