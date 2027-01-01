@@ -5,11 +5,13 @@ section: "directory"
 order: 4
 ---
 
-SCIM group sync feeds the same authorization model your application already uses. The identity provider is the SCIM client: it writes Group resources and membership to SqlOS. SqlOS mirrors those groups into FGA and can optionally map selected groups to roles on existing resources inside the organization's own part of the resource tree.
+SCIM group sync feeds the same authorization model your application already uses. The identity provider is the SCIM client: it writes Group resources and membership to SqlOS. The auth server keeps each directory group and its members as `SqlOSScimGroup` and `SqlOSScimGroupMember`, whether FGA is on or off. With FGA on, SqlOS also mirrors those groups into FGA and can optionally map selected groups to roles on existing resources inside the organization's own part of the resource tree.
 
-## Mirroring is the default
+Mirroring and mapping into FGA are optional. An application with its own authorization can leave FGA off and [follow the directory groups from its own `SaveChanges`](/docs/guides/scim-directory-sync#follow-directory-groups-in-your-own-authorization) instead.
 
-Every provisioned Group becomes an FGA user group:
+## Mirroring is the default with FGA on
+
+Every provisioned Group becomes an FGA user group with the same id as its directory group:
 
 | SCIM input | FGA result |
 | --- | --- |

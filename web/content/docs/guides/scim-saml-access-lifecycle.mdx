@@ -125,7 +125,7 @@ Unassign or deactivate the test user through the IdP's provisioning control. Sql
 
 - the organization's membership becomes inactive
 - sessions for that organization are revoked
-- SCIM-managed group memberships and inherited mapped access are removed
+- the person is removed from the connection's directory groups, and inherited mapped access is removed
 - the user, external identity history, and unrelated organization memberships remain
 - when the connection owns the person's lifecycle (it created them and they have no independent anchor), the user becomes inactive and their own [calendar connections](/docs/guides/calendar-integration#offboarding-and-revocation) are revoked with reason `scim_deprovisioned`; reactivation does not restore them. A person with another active membership, a password, an authenticator, a phone number, or a social or other organization's SAML identity stays globally active
 

@@ -290,6 +290,42 @@ public sealed class SqlOSScimExternalId
     public SqlOSScimConnection? Connection { get; set; }
 }
 
+/// <summary>
+/// A group in an organization's directory, as the identity provider pushed it through SCIM.
+/// The auth server keeps it whether FGA is on or off. When FGA is on, the FGA user group that
+/// mirrors it has the same id.
+/// </summary>
+public sealed class SqlOSScimGroup
+{
+    public string Id { get; set; } = string.Empty;
+    public string ConnectionId { get; set; } = string.Empty;
+    public string OrganizationId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    /// <summary>The identity provider's own id for the group. It does not change when the group is renamed.</summary>
+    public string? ExternalId { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+
+    public SqlOSScimConnection? Connection { get; set; }
+    public SqlOSOrganization? Organization { get; set; }
+    public ICollection<SqlOSScimGroupMember> Members { get; set; } = new List<SqlOSScimGroupMember>();
+}
+
+/// <summary>
+/// One person in one directory group. A row exists exactly while the identity provider says the
+/// person is a member. SqlOS adds and deletes these rows through the change tracker, so a host
+/// sees each change in its own <c>SaveChanges</c>, in the same transaction.
+/// </summary>
+public sealed class SqlOSScimGroupMember
+{
+    public string GroupId { get; set; } = string.Empty;
+    public string UserId { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+
+    public SqlOSScimGroup? Group { get; set; }
+    public SqlOSUser? User { get; set; }
+}
+
 public sealed class SqlOSScimGroupMapping
 {
     public string Id { get; set; } = string.Empty;

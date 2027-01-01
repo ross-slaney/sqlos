@@ -1758,6 +1758,8 @@ SqlOS supports exact `eq` filters only:
 
 User PATCH accepts pathless provider values plus `active`, display/name fields, `userName`, and emails. Group PATCH accepts display-name changes, full member replacement, member add/remove, pathless values, and filtered removal with `members[value eq "..."]`; it returns `204 No Content` unless the caller requests a projected response with `attributes` or `excludedAttributes`. Bulk, sort, ETags, and password changes are not advertised.
 
+Groups and their members are stored by the auth server as `SqlOSScimGroup` and `SqlOSScimGroupMember`, so every Group operation works with `options.Fga.Enabled = false` as well. With FGA on, each group is also mirrored into an FGA user group with the same id. A host can follow the two entities from its own `SaveChanges`; see [Follow directory groups in your own authorization](/docs/guides/scim-directory-sync#follow-directory-groups-in-your-own-authorization). Membership sync and audit events (`scim.group.member_added`, `scim.group.member_removed`) carry `userIds`, and with FGA on also `subjectIds`.
+
 The bearer token scopes every resource operation to one connection and organization. SqlOS allows one enabled connection per organization. `active: false` and User DELETE soft-deprovision only that organization's membership, sessions, and SCIM-managed group access; another organization's membership for the same SqlOS user remains active.
 
 ### Admin setup API

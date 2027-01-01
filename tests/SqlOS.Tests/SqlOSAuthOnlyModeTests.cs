@@ -331,7 +331,9 @@ public sealed class SqlOSAuthOnlyModeTests
         };
         scimGroupReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", scimConn.Token);
         using var scimGroupResp = await service.Client.SendAsync(scimGroupReq);
-        scimGroupResp.StatusCode.Should().Be(HttpStatusCode.NotImplemented);
+        // Directory groups belong to the auth server, so SCIM Group provisioning works without FGA.
+        scimGroupResp.StatusCode.Should().Be(HttpStatusCode.Created);
+        (await service.Context.Set<SqlOSScimGroup>().SingleAsync()).DisplayName.Should().Be("Engineers");
     }
 
     private static async Task<string> ExchangeClientCredentialsAsync(

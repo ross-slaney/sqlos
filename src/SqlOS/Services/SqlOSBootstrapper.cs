@@ -141,6 +141,7 @@ public sealed class SqlOSBootstrapper
         await _adminService.UpsertSeededOidcConnectionsAsync(cancellationToken);
         await _adminService.UpsertSeededSamlConnectionsAsync(cancellationToken);
         await _adminService.UpsertSeededScimConnectionsAsync(cancellationToken);
+        await _adminService.BackfillScimDirectoryGroupsAsync(cancellationToken);
         await _adminService.CleanupExpiredScimOperationCommitsAsync(cancellationToken);
         await _adminService.CleanupExpiredTemporaryTokensAsync(cancellationToken);
         await _adminService.CleanupExpiredEmailOtpChallengesAsync(cancellationToken);
