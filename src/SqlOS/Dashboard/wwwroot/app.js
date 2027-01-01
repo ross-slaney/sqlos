@@ -1856,6 +1856,9 @@
             : [];
         const organizationInvitations = Array.isArray(invitations?.data) ? invitations.data : [];
         const pendingInvitations = organizationInvitations.filter(invitation => invitation.status === "pending").length;
+        const organizationDomains = tab === "general"
+            ? (await fetchJson(`${authApiBasePath}/organizations/${organizationId}/domains`))?.data || []
+            : [];
         const latestOrganizationDraft = latestSsoDraft && latestSsoDraft.organizationId === organizationId ? latestSsoDraft : null;
         const latestOrganizationPortalSession = latestSsoPortalSession && latestSsoPortalSession.organizationId === organizationId ? latestSsoPortalSession : null;
         const latestOrganizationScimToken = latestScimToken && latestScimToken.organizationId === organizationId ? latestScimToken : null;
@@ -1938,6 +1941,15 @@
                         <button type="button" id="revoke-organization-sessions">Revoke organization sessions</button>
                     </section>
                 </div>
+                <section class="panel" id="organization-domains">
+                    <h2>Domains</h2>
+                    <p>A domain belongs to this organization once its DNS TXT record proves it. SCIM and SSO create people only at a verified domain. A domain declared in code with <span class="inline-code">SeedOrganization</span> appears here too, and is proven the same way.</p>
+                    ${renderList(organizationDomains, renderOrganizationDomainItem, "No domains claimed yet.")}
+                    <form id="add-organization-domain-form" class="domain-claim-form">
+                        <input name="domain" placeholder="example.com" required>
+                        <button type="submit">Add domain</button>
+                    </form>
+                </section>
             `;
         } else if (tab === "users") {
             tabContent = `
@@ -2329,6 +2341,51 @@
                     })
                 });
                 setFlash("success", "Organization updated.");
+            });
+            bindForm("add-organization-domain-form", async form => {
+                await fetchJson(`${authApiBasePath}/organizations/${organizationId}/domains`, {
+                    method: "POST",
+                    body: JSON.stringify({ domain: form.get("domain") })
+                });
+                setFlash("success", "Domain added. Publish the TXT record, then choose Check DNS.");
+            });
+            document.querySelectorAll(".js-verify-organization-domain").forEach(button => {
+                button.addEventListener("click", async () => {
+                    try {
+                        const result = await fetchJson(`${authApiBasePath}/organizations/${organizationId}/domains/${encodeURIComponent(button.dataset.domainId)}/verify`, { method: "POST" });
+                        if (result.status === "active") {
+                            setFlash("success", `${result.domain} is verified.`);
+                        } else {
+                            setFlash("error", result.lastError || "The TXT record was not found yet.");
+                        }
+                    } catch (error) {
+                        setFlash("error", error.message || String(error));
+                    }
+                    await render();
+                });
+            });
+            document.querySelectorAll(".js-revoke-organization-domain").forEach(button => {
+                button.addEventListener("click", async () => {
+                    if (!confirm(`Revoke ${button.dataset.domain}? SCIM and SSO stop creating people at this domain until it is proven again.`)) return;
+                    try {
+                        await fetchJson(`${authApiBasePath}/organizations/${organizationId}/domains/${encodeURIComponent(button.dataset.domainId)}/revoke`, { method: "POST" });
+                        setFlash("success", "Domain revoked.");
+                    } catch (error) {
+                        setFlash("error", error.message || String(error));
+                    }
+                    await render();
+                });
+            });
+            document.querySelectorAll(".js-copy-domain-value").forEach(button => {
+                button.addEventListener("click", async () => {
+                    try {
+                        await navigator.clipboard.writeText(button.dataset.value);
+                        setFlash("success", `${button.dataset.label} copied.`);
+                    } catch {
+                        window.prompt(`Copy ${button.dataset.label}`, button.dataset.value);
+                    }
+                    await render();
+                });
             });
             document.getElementById("revoke-organization-sessions")?.addEventListener("click", async () => {
                 try {
@@ -2894,6 +2951,29 @@
             case "checked_at_grant_time": return "Template target is checked against the boundary on every group push";
             default: return status || "n/a";
         }
+    }
+
+    function renderOrganizationDomainItem(item) {
+        const record = item.ownershipRecord;
+        return `
+            <div class="list-item-header" data-domain-status="${esc(item.status)}">
+                <strong>${esc(item.domain)}</strong>
+                <span class="inline-code">${item.status === "active" ? "verified" : "pending"}</span>
+            </div>
+            ${renderMetadataRows([
+                { label: "Status", value: item.status === "active" ? "Verified" : "Waiting for the DNS record" },
+                { label: "Record type", value: record?.type },
+                { label: "Record name", html: record ? `<span class="inline-code domain-claim-value">${esc(record.name)}</span> <button type="button" class="js-copy-domain-value" data-label="Record name" data-value="${esc(record.name)}">Copy</button>` : null },
+                { label: "Record value", html: record ? `<span class="inline-code domain-claim-value">${esc(record.value)}</span> <button type="button" class="js-copy-domain-value" data-label="Record value" data-value="${esc(record.value)}">Copy</button>` : null },
+                { label: "Verified", value: item.verifiedAt ? formatDate(item.verifiedAt) : null },
+                { label: "Last checked", value: item.lastCheckedAt ? formatDate(item.lastCheckedAt) : null },
+                { label: "Last result", value: item.lastError }
+            ])}
+            <div class="form-actions">
+                ${item.status === "active" ? "" : `<button type="button" class="js-verify-organization-domain" data-domain-id="${esc(item.id)}">Check DNS</button>`}
+                <button type="button" class="js-revoke-organization-domain" data-domain-id="${esc(item.id)}" data-domain="${esc(item.domain)}">Revoke</button>
+            </div>
+        `;
     }
 
     function renderTabLink(tab, label, activeTab, organizationId) {

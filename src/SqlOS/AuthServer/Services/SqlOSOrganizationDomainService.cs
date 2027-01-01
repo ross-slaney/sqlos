@@ -1,10 +1,12 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SqlOS.AuthServer.Configuration;
 using SqlOS.AuthServer.Contracts;
 using SqlOS.AuthServer.Interfaces;
 using SqlOS.AuthServer.Models;
+using SqlOS.Database;
 
 namespace SqlOS.AuthServer.Services;
 
@@ -15,26 +17,142 @@ public sealed class SqlOSOrganizationDomainService
     private readonly SqlOSCryptoService _cryptoService;
     private readonly SqlOSAdminService _adminService;
     private readonly ISqlOSDomainDnsVerifier _dnsVerifier;
+    private readonly ILogger<SqlOSOrganizationDomainService>? _logger;
 
     public SqlOSOrganizationDomainService(
         ISqlOSAuthServerDbContext context,
         IOptions<SqlOSAuthServerOptions> options,
         SqlOSCryptoService cryptoService,
         SqlOSAdminService adminService,
-        ISqlOSDomainDnsVerifier dnsVerifier)
+        ISqlOSDomainDnsVerifier dnsVerifier,
+        ILogger<SqlOSOrganizationDomainService>? logger = null)
     {
         _context = context;
         _options = options.Value;
         _cryptoService = cryptoService;
         _adminService = adminService;
         _dnsVerifier = dnsVerifier;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Brings the domains declared with <c>SeedOrganization</c> up to date. A declared domain
+    /// with no claim gets a pending DNS TXT ownership claim. A declared claim that is still
+    /// pending is checked against DNS and becomes active only when the record is there.
+    /// Declaring a domain in code never marks it verified, and this never revokes a claim.
+    /// Runs at startup; a DNS failure leaves the claim pending and does not stop the app.
+    /// </summary>
+    public async Task ReconcileSeededDomainsAsync(CancellationToken cancellationToken = default)
+    {
+        var declared = SqlOSAdminService.NormalizeSeededOrganizationDomains(_options);
+
+        if (declared.Count == 0)
+        {
+            return;
+        }
+
+        // Starting the missing claims is one locked transaction, so two instances that start
+        // together do not both create the same claim. The DNS lookups come after it, because a
+        // database lock must not be held across a network call.
+        var claims = new List<(string Slug, SqlOSOrganizationDomainResult Claim)>();
+        await _adminService.RunSeedAtomicAsync(
+            SqlOSAdminService.OrganizationSeedLock,
+            "Could not acquire the organization seed reconciliation lock.",
+            async () =>
+            {
+                claims.Clear();
+                foreach (var (slug, domain) in declared)
+                {
+                    var organization = await _context.Set<SqlOSOrganization>()
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(x => x.Slug == slug && x.DeletedAt == null, cancellationToken)
+                        ?? throw new InvalidOperationException($"Seeded organization '{slug}' was not found.");
+                    if (!organization.IsActive)
+                    {
+                        // An operator turned the organization off. Its claims wait until it is on again.
+                        continue;
+                    }
+
+                    var claim = await _context.Set<SqlOSOrganizationDomain>()
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(
+                            x => x.OrganizationId == organization.Id && x.Domain == domain && x.RevokedAt == null,
+                            cancellationToken);
+                    if (claim is { Status: SqlOSOrganizationDomainStatuses.Active or SqlOSOrganizationDomainStatuses.PendingOwnership })
+                    {
+                        claims.Add((slug, ToResult(claim)));
+                        continue;
+                    }
+
+                    try
+                    {
+                        claims.Add((slug, await StartVerificationAsync(
+                            organization.Id,
+                            new SqlOSSsoPortalDomainRequest(domain),
+                            cancellationToken: cancellationToken)));
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        throw new InvalidOperationException(
+                            $"Organization seed '{slug}' cannot claim domain '{domain}': {exception.Message}",
+                            exception);
+                    }
+                }
+            },
+            cancellationToken);
+
+        foreach (var (slug, started) in claims)
+        {
+            var claim = started;
+            if (claim.Status == SqlOSOrganizationDomainStatuses.PendingOwnership)
+            {
+                try
+                {
+                    claim = await ConfirmOwnershipAsync(claim.OrganizationId, claim.Id, cancellationToken: cancellationToken);
+                }
+                catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException
+                    && !cancellationToken.IsCancellationRequested)
+                {
+                    // A DNS outage, or a claim that cannot be confirmed right now, must not stop
+                    // the app. Nothing was proven, so the claim stays pending.
+                    _logger?.LogWarning(
+                        exception,
+                        "Could not confirm domain {Domain} of organization {Organization}. The claim stays pending.",
+                        claim.Domain,
+                        slug);
+                }
+            }
+
+            if (claim.OwnershipRecord is { } record)
+            {
+                _logger?.LogWarning(
+                    "Domain {Domain} of organization {Organization} is not verified yet. Publish a DNS {RecordType} record named {RecordName} with the value {RecordValue}. SqlOS checks again at the next startup, or when an operator chooses Check DNS in the dashboard.",
+                    claim.Domain,
+                    slug,
+                    record.Type,
+                    record.Name,
+                    record.Value);
+            }
+            else
+            {
+                _logger?.LogInformation(
+                    "Domain {Domain} of organization {Organization} is verified.",
+                    claim.Domain,
+                    slug);
+            }
+        }
     }
 
     public async Task<IReadOnlyList<SqlOSOrganizationDomainResult>> ListOrganizationDomainsAsync(
         string organizationId,
         CancellationToken cancellationToken = default)
     {
-        _ = await RequireOrganizationAsync(organizationId, cancellationToken);
+        // An operator can still read the claims of an organization that is turned off.
+        if (!await _context.Set<SqlOSOrganization>().AnyAsync(x => x.Id == organizationId, cancellationToken))
+        {
+            throw new InvalidOperationException("Organization not found.");
+        }
+
         var domains = await _context.Set<SqlOSOrganizationDomain>()
             .AsNoTracking()
             .Where(x => x.OrganizationId == organizationId && x.RevokedAt == null)
@@ -67,12 +185,23 @@ public sealed class SqlOSOrganizationDomainService
                 && x.Status == SqlOSOrganizationDomainStatuses.PendingOwnership
                 && x.RevokedAt == null, cancellationToken);
 
-    public async Task<SqlOSOrganizationDomainResult> StartVerificationAsync(
+    public Task<SqlOSOrganizationDomainResult> StartVerificationAsync(
         string organizationId,
         SqlOSSsoPortalDomainRequest request,
         HttpContext? httpContext = null,
         string? userId = null,
         CancellationToken cancellationToken = default)
+        => RunLockedAsync(
+            organizationId,
+            () => StartVerificationCoreAsync(organizationId, request, httpContext, userId, cancellationToken),
+            cancellationToken);
+
+    private async Task<SqlOSOrganizationDomainResult> StartVerificationCoreAsync(
+        string organizationId,
+        SqlOSSsoPortalDomainRequest request,
+        HttpContext? httpContext,
+        string? userId,
+        CancellationToken cancellationToken)
     {
         var organization = await RequireOrganizationAsync(organizationId, cancellationToken);
         var domain = SqlOSDomainOwnershipVerification.NormalizeDomain(request.Domain, _options.SsoPortal);
@@ -183,10 +312,19 @@ public sealed class SqlOSOrganizationDomainService
             verified);
     }
 
-    internal async Task<SqlOSOrganizationDomainResult> ApplyOwnershipCheckAsync(
+    internal Task<SqlOSOrganizationDomainResult> ApplyOwnershipCheckAsync(
         SqlOSOrganizationDomainOwnershipCheck ownershipCheck,
         HttpContext? httpContext = null,
         CancellationToken cancellationToken = default)
+        => RunLockedAsync(
+            ownershipCheck.OrganizationId,
+            () => ApplyOwnershipCheckCoreAsync(ownershipCheck, httpContext, cancellationToken),
+            cancellationToken);
+
+    private async Task<SqlOSOrganizationDomainResult> ApplyOwnershipCheckCoreAsync(
+        SqlOSOrganizationDomainOwnershipCheck ownershipCheck,
+        HttpContext? httpContext,
+        CancellationToken cancellationToken)
     {
         if (_context is DbContext dbContext)
         {
@@ -248,6 +386,11 @@ public sealed class SqlOSOrganizationDomainService
             return ToResult(claim);
         }
 
+        if (claim.Organization is not { IsActive: true, DeletedAt: null })
+        {
+            throw new InvalidOperationException(InactiveOrganizationMessage);
+        }
+
         await EnsureNoActiveClaimElsewhereAsync(
             ownershipCheck.OrganizationId,
             claim.Domain,
@@ -277,11 +420,21 @@ public sealed class SqlOSOrganizationDomainService
         return ToResult(claim);
     }
 
-    public async Task<SqlOSOrganizationDomainResult> RevokeAsync(
+    public Task<SqlOSOrganizationDomainResult> RevokeAsync(
         string organizationId,
         string domainId,
         HttpContext? httpContext = null,
         CancellationToken cancellationToken = default)
+        => RunLockedAsync(
+            organizationId,
+            () => RevokeCoreAsync(organizationId, domainId, httpContext, cancellationToken),
+            cancellationToken);
+
+    private async Task<SqlOSOrganizationDomainResult> RevokeCoreAsync(
+        string organizationId,
+        string domainId,
+        HttpContext? httpContext,
+        CancellationToken cancellationToken)
     {
         var claim = await _context.Set<SqlOSOrganizationDomain>()
             .FirstOrDefaultAsync(x => x.Id == domainId && x.OrganizationId == organizationId && x.RevokedAt == null, cancellationToken)
@@ -325,12 +478,52 @@ public sealed class SqlOSOrganizationDomainService
             domain.LastError);
     }
 
+    private const string InactiveOrganizationMessage = "Organization is inactive. Turn it on before claiming or verifying a domain.";
+
     private async Task<SqlOSOrganization> RequireOrganizationAsync(
         string organizationId,
         CancellationToken cancellationToken)
-        => await _context.Set<SqlOSOrganization>()
-            .FirstOrDefaultAsync(x => x.Id == organizationId && x.IsActive, cancellationToken)
-           ?? throw new InvalidOperationException("Organization not found.");
+    {
+        var organization = await _context.Set<SqlOSOrganization>()
+            .FirstOrDefaultAsync(x => x.Id == organizationId && x.DeletedAt == null, cancellationToken)
+            ?? throw new InvalidOperationException("Organization not found.");
+        return organization.IsActive ? organization : throw new InvalidOperationException(InactiveOrganizationMessage);
+    }
+
+    /// <summary>
+    /// Runs one change to an organization's domain claims under the organization lock that the
+    /// setup portal and organization edits use, so two requests cannot change the same claims
+    /// at once. A caller that already has a transaction keeps it; otherwise this opens one.
+    /// </summary>
+    private async Task<TResult> RunLockedAsync<TResult>(
+        string organizationId,
+        Func<Task<TResult>> change,
+        CancellationToken cancellationToken)
+    {
+        if (!_context.Database.IsRelational() || _context.Database.CurrentTransaction != null)
+        {
+            await SqlOSSsoPortalOrganizationLock.AcquireAsync(_context, organizationId, cancellationToken);
+            return await change();
+        }
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+        var attempt = 0;
+        return await strategy.ExecuteAsync(async () =>
+        {
+            if (attempt++ > 0 && _context is DbContext retryContext)
+            {
+                retryContext.ChangeTracker.Clear();
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync(
+                SqlOSDatabase.ExclusiveWorkIsolationLevel(_context.Database),
+                cancellationToken);
+            await SqlOSSsoPortalOrganizationLock.AcquireAsync(_context, organizationId, cancellationToken);
+            var result = await change();
+            await transaction.CommitAsync(cancellationToken);
+            return result;
+        });
+    }
 
     private async Task<SqlOSOrganizationDomain?> GetPreferredDomainEntityAsync(
         string organizationId,

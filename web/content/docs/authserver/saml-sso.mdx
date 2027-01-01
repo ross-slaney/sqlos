@@ -26,8 +26,15 @@ Use a seed when the organization and IdP configuration are deployment topology t
 var metadataXml = builder.Configuration["SqlOS:Saml:Acme:MetadataXml"]
     ?? throw new InvalidOperationException("Acme SAML metadata is not configured.");
 
+options.AuthServer.SeedOrganization("acme", organization =>
+{
+    organization.Name = "Acme Corp";
+    organization.Domains.Add("acme.com");
+});
+
 options.AuthServer.SeedSamlConnection("acme-workforce", saml =>
 {
+    saml.ConnectionId = "sso_acme_workforce";
     saml.OrganizationSlug = "acme";
     saml.DisplayName = "Acme workforce SSO";
     saml.MetadataXml = metadataXml;
@@ -36,6 +43,17 @@ options.AuthServer.SeedSamlConnection("acme-workforce", saml =>
     saml.AutoLinkByEmail = true;
 });
 ```
+
+`SeedOrganization` is optional. It creates the organization when no organization has that slug, and it starts a DNS ownership claim for each domain. See [Declare an organization in code](/docs/authserver/organizations#declare-an-organization-in-code) and [Verified domains](/docs/authserver/organizations#verified-domains) for how to read the TXT record and what happens on later restarts.
+
+`ConnectionId` is optional too. Set it when you want to know the values the identity provider needs before the first deploy:
+
+| Identity provider field | Value |
+| --- | --- |
+| Reply URL, also called the ACS URL | `{Issuer}/saml/acs/{ConnectionId}`, for example `https://identity.example.com/sqlos/auth/saml/acs/sso_acme_workforce`. If you changed `BasePath` so that it differs from the issuer's path, the URL is the issuer's origin, then `BasePath`, then `/saml/acs/{ConnectionId}` |
+| Identifier, also called the entity ID | `{Issuer}`, for example `https://identity.example.com/sqlos/auth` |
+
+The id may use letters, digits, `_` and `-`, up to 64 characters. It is used when the connection is created. A connection that already exists keeps its id, because the identity provider was configured with that reply URL: if the seed asks for a different id, startup stops with a message that names both. Without `ConnectionId` SqlOS generates the id, and you read the ACS URL after the first startup from **Organizations > (organization) > SSO** in the dashboard or from `GET /sqlos/admin/auth/api/organizations/{organizationId}/sso-connections`.
 
 You can provide `IdentityProviderEntityId`, `SingleSignOnUrl`, and `X509CertificatePem` instead of `MetadataXml`. Do not provide both modes. The certificate is public verification material, but treating deployment-specific metadata as configuration keeps customer topology out of a shared source tree.
 
@@ -143,7 +161,7 @@ Portal-scoped APIs live under `/sqlos/admin/auth/sso-portal/api` and require the
 
 ## Verified organization domains
 
-Self-serve SSO setup can claim an organization's email domain before home realm discovery trusts it. The portal asks the org admin for a domain such as `acme.com`, creates a pending claim, and returns a DNS TXT record:
+An organization's email domain is trusted only after a DNS TXT record proves it. An operator can start and confirm a claim from code, the dashboard, the admin API or the service; see [Verified domains](/docs/authserver/organizations#verified-domains). Self-serve SSO setup can claim an organization's email domain in the same way before home realm discovery trusts it. The portal asks the org admin for a domain such as `acme.com`, creates a pending claim, and returns a DNS TXT record:
 
 | Field | Value |
 | --- | --- |

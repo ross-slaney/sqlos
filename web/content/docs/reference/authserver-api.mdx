@@ -1731,6 +1731,19 @@ Admin HTTP endpoints:
 | `GET /sqlos/admin/auth/api/organizations/{organizationId}/mfa-policy` | Read an organization's MFA policy |
 | `PUT /sqlos/admin/auth/api/organizations/{organizationId}/mfa-policy` | Update an organization's MFA policy |
 
+## Organization domains
+
+An organization owns an email domain only after a DNS TXT record proves it. These routes start, check and revoke claims; see [Verified domains](/docs/authserver/organizations#verified-domains).
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /sqlos/admin/auth/api/organizations/{organizationId}/domains` | List the organization's claims. A pending claim carries `ownershipRecord` with the TXT `type`, `name` and `value` to publish |
+| `POST /sqlos/admin/auth/api/organizations/{organizationId}/domains` | Start a claim for `{"domain": "acme.com"}`. Returns the claim with its `ownershipRecord` |
+| `POST /sqlos/admin/auth/api/organizations/{organizationId}/domains/{domainId}/verify` | Check DNS now. The claim becomes `active` when the record is found; otherwise it stays `pending_ownership` and `lastError` says which record is missing |
+| `POST /sqlos/admin/auth/api/organizations/{organizationId}/domains/{domainId}/revoke` | Revoke the claim. The response has `status` `revoked` and `revokedAt`; a revoked claim is no longer listed |
+
+A listed claim has `id`, `organizationId`, `domain`, `status` (`pending_ownership` or `active`), `ownershipRecord`, `createdAt`, `verifiedAt`, `lastCheckedAt`, `revokedAt` and `lastError`. A request that cannot be honored, such as a wildcard domain, a domain another organization has verified, or an organization that is turned off, returns `400` with a `message`. Each change runs under the organization's lock, the same one the setup portal uses, so two requests cannot change the same claims at once. The same operations are on `SqlOSOrganizationDomainService`, and `SeedOrganization` starts claims from code.
+
 ## SCIM Directory Sync
 
 SCIM service-provider endpoints are mounted separately from the admin API. The enterprise IdP is the SCIM client and authenticates every request with the bearer token returned when the organization connection is created or rotated.

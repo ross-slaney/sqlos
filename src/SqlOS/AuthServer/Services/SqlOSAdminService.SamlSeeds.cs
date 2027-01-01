@@ -22,7 +22,11 @@ public sealed partial class SqlOSAdminService
             return;
         }
 
-        await RunSamlSeedAtomicAsync(() => UpsertSeededSamlConnectionsCoreAsync(cancellationToken), cancellationToken);
+        await RunSeedAtomicAsync(
+            "SqlOS:SamlSeedReconciliation",
+            "Could not acquire the SAML seed reconciliation lock.",
+            () => UpsertSeededSamlConnectionsCoreAsync(cancellationToken),
+            cancellationToken);
     }
 
     private async Task UpsertSeededSamlConnectionsCoreAsync(CancellationToken cancellationToken)
@@ -68,6 +72,7 @@ public sealed partial class SqlOSAdminService
             var displayName = RequireSamlSeedValue(seed.DisplayName, $"SAML seed '{resolved.SourceKey}' requires a display name.", 200);
             var existing = await _context.Set<SqlOSSsoConnection>()
                 .FirstOrDefaultAsync(x => x.ConfigurationSourceKey == resolved.SourceKey, cancellationToken);
+            var seededId = await ResolveSeededSamlConnectionIdAsync(seed, resolved.SourceKey, existing, cancellationToken);
             var conflict = await _context.Set<SqlOSSsoConnection>()
                 .FirstOrDefaultAsync(x => x.Id != (existing == null ? string.Empty : existing.Id)
                     && x.IdentityProviderEntityId == resolved.Definition.IdentityProviderEntityId,
@@ -132,7 +137,7 @@ public sealed partial class SqlOSAdminService
             var isNew = existing == null;
             existing ??= new SqlOSSsoConnection
             {
-                Id = _cryptoService.GenerateId("sso"),
+                Id = seededId ?? _cryptoService.GenerateId("sso"),
                 CreatedAt = now,
                 IsEnabled = seed.IsEnabled,
                 ConfigurationOwner = SqlOSConfigurationOwners.Code,
@@ -187,7 +192,11 @@ public sealed partial class SqlOSAdminService
         }
     }
 
-    private async Task RunSamlSeedAtomicAsync(Func<Task> action, CancellationToken cancellationToken)
+    /// <summary>
+    /// Runs one seed reconciliation in a transaction, under a named lock, so that two instances
+    /// starting at the same time do not both create the same record.
+    /// </summary>
+    internal async Task RunSeedAtomicAsync(string lockName, string lockError, Func<Task> action, CancellationToken cancellationToken)
     {
         if (!_context.Database.IsRelational())
         {
@@ -203,13 +212,59 @@ public sealed partial class SqlOSAdminService
             await using var transaction = await _context.Database.BeginTransactionAsync(SqlOSDatabase.ExclusiveWorkIsolationLevel(_context.Database), cancellationToken);
             await SqlOSDatabase.AcquireExclusiveTransactionLockAsync(
                 _context.Database,
-                "SqlOS:SamlSeedReconciliation",
+                lockName,
                 TimeSpan.FromSeconds(30),
-                "Could not acquire the SAML seed reconciliation lock.",
+                lockError,
                 cancellationToken);
             await action();
             await transaction.CommitAsync(cancellationToken);
         });
+    }
+
+    /// <summary>
+    /// The id a SAML seed asks for, checked. The id is part of the reply URL the identity
+    /// provider is configured with, so a stored connection never changes its id: when the seed
+    /// and the stored connection disagree, startup stops and says so.
+    /// </summary>
+    private async Task<string?> ResolveSeededSamlConnectionIdAsync(
+        SqlOSSamlConnectionSeedOptions seed,
+        string sourceKey,
+        SqlOSSsoConnection? existing,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(seed.ConnectionId))
+        {
+            return null;
+        }
+
+        var id = seed.ConnectionId.Trim();
+        if (id.Length > 64 || !id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-'))
+        {
+            throw new InvalidOperationException(
+                $"SAML seed '{sourceKey}' ConnectionId must be at most 64 characters of letters, digits, '_' and '-'.");
+        }
+
+        if (existing != null)
+        {
+            if (!string.Equals(existing.Id, id, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"SAML seed '{sourceKey}' asks for connection id '{id}', but its connection already exists with id '{existing.Id}'. "
+                    + "The identity provider is configured with the existing reply URL. Remove ConnectionId from the seed, or use a new seed key to create a new connection.");
+            }
+
+            return id;
+        }
+
+        // Local covers a connection an earlier seed in this same startup is about to create.
+        if (_context.Set<SqlOSSsoConnection>().Local.Any(x => x.Id == id)
+            || await _context.Set<SqlOSSsoConnection>().AnyAsync(x => x.Id == id, cancellationToken))
+        {
+            throw new InvalidOperationException(
+                $"SAML seed '{sourceKey}' asks for connection id '{id}', which another connection already uses.");
+        }
+
+        return id;
     }
 
     private async Task<SqlOSOrganization> ResolveSamlSeedOrganizationAsync(

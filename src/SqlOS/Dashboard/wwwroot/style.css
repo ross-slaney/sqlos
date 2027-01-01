@@ -367,6 +367,21 @@ nav a.active {
     width: auto;
 }
 
+/* A DNS record value is one long token: let it wrap inside the panel. */
+.domain-claim-value {
+    border-radius: 8px;
+    word-break: break-all;
+}
+
+.meta-row button {
+    width: auto;
+}
+
+.domain-claim-form {
+    margin-top: 16px;
+    max-width: 520px;
+}
+
 .button-link {
     display: inline-flex;
     align-items: center;
