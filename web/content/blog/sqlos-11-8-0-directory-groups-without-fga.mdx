@@ -1,0 +1,84 @@
+---
+title: "SqlOS 11.8.0: directory groups without FGA, and enterprise setup in code"
+description: "SCIM groups now work when FGA is off and a host can follow them in its own SaveChanges. An organization, its DNS-proven domain and a SAML connection with a known reply URL can all be declared in code."
+date: "2026-12-31"
+author: "Ross Slaney"
+tags: ["AuthServer", "SCIM", "SAML", "SqlOS"]
+---
+
+SqlOS 11.8.0 makes two things possible for an application that connects a company's identity provider. Directory groups no longer need SqlOS FGA, and the whole enterprise setup can live in source control.
+
+## Directory groups without FGA
+
+Until now a SCIM group existed only as an FGA user group. With `options.Fga.Enabled = false`, every Group route answered `501`, so an application that does its own authorization could not use the groups its identity provider sends.
+
+The auth server now keeps directory groups itself, in two entities:
+
+| Entity | What it holds |
+| --- | --- |
+| `SqlOSScimGroup` | One group of one directory connection, with the identity provider's `ExternalId` and the display name |
+| `SqlOSScimGroupMember` | One person in one group |
+
+They are the record of a group whether FGA is on or off. Create, rename, delete, member add and remove, and the exact `eq` filters that Microsoft Entra and Okta send all work without FGA. Deprovisioning a person removes them from the connection's groups.
+
+With FGA on, nothing is taken away. Each directory group is also mirrored into an FGA user group with the same id, and [group mappings](/docs/fga/scim-group-mapping) and the grant boundary work as before.
+
+## Follow groups in your own authorization
+
+SqlOS saves through your `DbContext`. It adds and deletes member rows through the change tracker and never with a bulk statement, so your own `SaveChanges` sees each change in the same transaction as the SCIM request. That is now a supported contract.
+
+```csharp
+foreach (var member in ChangeTracker.Entries<SqlOSScimGroupMember>().ToList())
+{
+    if (member.Entity.GroupId != adminsGroupId) continue;
+
+    if (member.State == EntityState.Added)
+        Administrators.Add(new Administrator { UserId = member.Entity.UserId });
+    else if (member.State == EntityState.Deleted)
+        Administrators.Remove(await Administrators.FindAsync(member.Entity.UserId));
+}
+```
+
+Adding a person to the directory group makes them an administrator in your app, and removing them takes it away, with no person named in code. The [SCIM guide](/docs/guides/scim-directory-sync#follow-directory-groups-in-your-own-authorization) has the complete example, which finds the group by its `ExternalId`.
+
+## The enterprise setup in code
+
+A SAML or SCIM seed used to need an organization that someone had already created by hand, and a domain that someone had verified through the setup portal. Three additions close that gap:
+
+```csharp
+options.AuthServer.SeedOrganization("acme", organization =>
+{
+    organization.Name = "Acme Corp";
+    organization.Domains.Add("acme.com");
+});
+
+options.AuthServer.SeedSamlConnection("acme-workforce", saml =>
+{
+    saml.ConnectionId = "sso_acme_workforce";
+    saml.OrganizationSlug = "acme";
+    saml.MetadataXml = metadataXml;
+});
+```
+
+- **`SeedOrganization`** creates the organization when no organization has that slug. It leaves an existing organization as it is.
+- **`Domains`** starts a DNS TXT ownership claim for each domain. Writing a domain in code does not make it trusted. Startup logs the TXT record to publish, and the claim becomes verified only when SqlOS finds that record, at the next startup or when an operator chooses **Check DNS**.
+- **`ConnectionId`** fixes the SAML reply URL, `{Issuer}/saml/acs/{ConnectionId}`, before the first deploy. A connection that already exists keeps its id.
+
+The dashboard's organization page has a new **Domains** panel that lists each claim with its TXT record, and lets an operator add a domain, check DNS and revoke a claim. The same operations are on the admin API and on `SqlOSOrganizationDomainService`. Every one of them proves ownership the same way.
+
+## Upgrade
+
+```bash
+dotnet add package SqlOS --version 11.8.0
+npm install @sqlos/headless@11.8.0
+```
+
+The schema upgrade runs at startup and adds two tables. If FGA is on, the same startup copies existing SCIM groups and their members into them. There is no manual step.
+
+Three things change for an existing app:
+
+- With FGA off, SCIM Group routes now work where they answered `501`.
+- Group membership events gain a `userIds` field next to `subjectIds`.
+- With FGA on, SCIM reads groups from the directory tables. Editing a mirrored group directly in FGA no longer changes what SCIM returns.
+
+If an earlier release pushed groups while FGA was on and FGA is off when you upgrade, those groups answer `404` until the identity provider sends them again. See [Upgrading and turning FGA on or off](/docs/guides/scim-directory-sync#upgrading-and-turning-fga-on-or-off).
