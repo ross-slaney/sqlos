@@ -1,0 +1,52 @@
+---
+title: "SqlOS 11.8.1: Microsoft Entra can deactivate users with its default settings"
+description: "The SCIM server now reads the text True and False that Microsoft Entra sends for a boolean, so a deactivation from Entra works with or without the aadOptscim062020 flag on the Tenant URL."
+date: "2027-01-01"
+author: "Ross Slaney"
+tags: ["AuthServer", "SCIM", "Microsoft Entra", "SqlOS"]
+---
+
+Microsoft Entra ID deactivates a person in an application by sending a SCIM PATCH that sets `active` to false. With its default settings Entra writes that value as text:
+
+```json
+{
+  "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+  "Operations": [{ "op": "Replace", "path": "active", "value": "False" }]
+}
+```
+
+SqlOS read `active` only as a JSON boolean. It answered `400` with `SCIM active must be a boolean.`, and the person kept their membership until someone noticed the failed step in the Entra provisioning log.
+
+## What changed
+
+SqlOS 11.8.1 reads a SCIM boolean from a JSON boolean, or from the text `true` or `false` in any letter case. This holds for PATCH, POST and PUT. A value that is not a boolean is still refused with `400` and `scimType: invalidValue`: other text such as `"yes"` or `""`, numbers, `null`, objects and arrays.
+
+There is no setting to turn on.
+
+## Both of Entra's request forms work
+
+Microsoft describes two request forms in [Known issues and resolutions with SCIM 2.0 protocol compliance](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility). Entra sends the default form when the Tenant URL is the plain SCIM base URL, and it always sends that form from **Provision on demand**. It sends the compliant form when the Tenant URL ends with `?aadOptscim062020`.
+
+| Entra behavior | Default form | Compliant form |
+| --- | --- | --- |
+| Disable or restore a user | `"op": "Replace"`, `"value": "False"` | `"op": "replace"`, `"value": false` |
+| Add a single-value attribute | `"op": "Add"` | `"op": "add"` |
+| Replace several attributes | One `Replace` for each path | One pathless `replace` with keys such as `name.givenName` |
+| Remove a group member | `Remove` at `members` with a value list | `remove` at `members[value eq "<id>"]` |
+
+Only the first row of the default form was refused before this release. The others already worked. All of them are now covered by tests that replay Microsoft's documented requests against a real database, once in each form: create a user, deactivate and restore the user, create a group, add a member, remove a member and delete the group.
+
+Use the Base URL exactly as SqlOS shows it as the Tenant URL. You do not need the flag. If your tenant already adds it, keep it; the result in SqlOS is the same.
+
+## What SqlOS still refuses
+
+A PATCH to an attribute SqlOS does not store answers `400` with `scimType: invalidPath`. Microsoft's samples use `nickName`, `employeeNumber` and `manager`, and a new Entra application maps several such attributes by default. SqlOS refuses the whole request, so a leftover mapping can also hold back a deactivation that Entra sends in the same request. Delete the user mappings that are not listed in [the Entra guide](/docs/guides/scim-microsoft-entra#3-map-one-stable-identity).
+
+## Upgrade
+
+```bash
+dotnet add package SqlOS --version 11.8.1
+npm install @sqlos/headless@11.8.1
+```
+
+There's no schema change and no new setting. If a deactivation failed before you upgraded, Entra retries it on its next provisioning cycle, or you can send it again with Provision on demand.
