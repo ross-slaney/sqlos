@@ -49,6 +49,8 @@ The sign-in methods on this page return tokens to your code instead of redirecti
 
 For any other client, including DCR and CIMD clients, these methods throw `SqlOSPublicAuthException` with `Error = "invalid_client"` and status `400` before they check a credential, send an email or SMS, create provider state, create an account, or mint a session. SqlOS records one `oauth.direct_login.rejected` audit event with the `client_id` and the request route. Third-party clients sign users in through `/authorize`, which runs consent. `CreateSessionTokensForUserAsync` is not a sign-in method and is unaffected.
 
+The methods that know the person's email address also refuse an address that home realm discovery routes to SSO. They throw `SqlOSPublicAuthException` with `Error = "sso_required"` and status `400`, and SqlOS records one `oauth.direct_login.sso_required` audit event. See [Direct sign-in follows Require SSO](/docs/authserver/clients#direct-sign-in-follows-require-sso).
+
 `SeedBrowserClient`, `SeedOwnedWebApp`, `SeedOwnedNativeApp`, `SeedCliClient`, the single-application client, and the dashboard's owned-app templates are first-party. A client created with `SeedClient`, the Admin API, or another dashboard template defaults to `IsFirstParty = false`; set it to `true` on the client your backend passes to these methods. See [Direct sign-in is first-party only](/docs/authserver/clients#direct-sign-in-is-first-party-only).
 
 ---

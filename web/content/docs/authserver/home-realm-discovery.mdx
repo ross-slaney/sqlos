@@ -21,6 +21,13 @@ Verified domains are created by delegated SSO setup. The customer admin publishe
 
 Portal-created SSO connections default to requiring SSO for existing verified members and leaving JIT provisioning off. That means unknown users at a verified SSO domain continue to get the default local credential flow until an admin enables JIT provisioning or creates the membership another way.
 
+## Where SqlOS enforces the result
+
+SqlOS runs discovery itself on every sign-in path that takes an email address, so a person whom discovery sends to SSO cannot skip it by choosing another path:
+
+- Sign-in through `/authorize`, with the hosted pages or with your own sign-in UI, redirects the person to the identity provider before it checks a password or sends a code or link.
+- The direct sign-in APIs (`/sqlos/auth/password/login`, `/signup`, `/email-otp/*`, `/magic-link/*` and the matching `SqlOSAuthService` methods) have no page to redirect. They refuse the person with `400` and `{ "error": "sso_required" }`. See [Direct sign-in follows Require SSO](/docs/authserver/clients#direct-sign-in-follows-require-sso).
+
 ## SDK
 
 ```csharp
