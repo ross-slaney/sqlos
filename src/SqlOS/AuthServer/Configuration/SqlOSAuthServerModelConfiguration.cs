@@ -280,6 +280,40 @@ public static class SqlOSAuthServerModelConfiguration
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<SqlOSScimGroup>(entity =>
+        {
+            entity.ToTable("SqlOSScimGroups", schema, t => t.ExcludeFromMigrations());
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.ConnectionId);
+            entity.Property(x => x.Id).HasMaxLength(128);
+            entity.Property(x => x.DisplayName).HasMaxLength(300);
+            entity.Property(x => x.ExternalId).HasMaxLength(450);
+            entity.HasOne(x => x.Connection)
+                .WithMany()
+                .HasForeignKey(x => x.ConnectionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Organization)
+                .WithMany()
+                .HasForeignKey(x => x.OrganizationId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SqlOSScimGroupMember>(entity =>
+        {
+            entity.ToTable("SqlOSScimGroupMembers", schema, t => t.ExcludeFromMigrations());
+            entity.HasKey(x => new { x.GroupId, x.UserId });
+            entity.HasIndex(x => x.UserId);
+            entity.Property(x => x.GroupId).HasMaxLength(128);
+            entity.HasOne(x => x.Group)
+                .WithMany(x => x.Members)
+                .HasForeignKey(x => x.GroupId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<SqlOSScimGroupMapping>(entity =>
         {
             entity.ToTable("SqlOSScimGroupMappings", schema, t => t.ExcludeFromMigrations());

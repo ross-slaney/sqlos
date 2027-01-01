@@ -226,45 +226,16 @@ internal sealed class SqlOSScimService
             .AsNoTracking()
             .Where(x => x.OrganizationId == connection.OrganizationId && userIds.Contains(x.UserId))
             .ToDictionaryAsync(x => x.UserId, x => x.IsActive, cancellationToken);
-        var groupsBySubject = new Dictionary<string, IReadOnlyList<SqlOSScimExternalId>>(StringComparer.Ordinal);
-        if (selection.Includes("groups") && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
-        {
-            var subjectIds = pageLinks
-                .Select(link => link.FgaSubjectId)
-                .Where(subjectId => !string.IsNullOrWhiteSpace(subjectId))
-                .Select(subjectId => subjectId!)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
-            var memberships = await _context.Set<SqlOSFgaUserGroupMembership>()
-                .AsNoTracking()
-                .Where(item => subjectIds.Contains(item.SubjectId))
-                .Select(item => new { item.SubjectId, item.UserGroupId })
-                .ToListAsync(cancellationToken);
-            var groupIds = memberships.Select(item => item.UserGroupId).Distinct().ToList();
-            var groupLinks = await _context.Set<SqlOSScimExternalId>()
-                .AsNoTracking()
-                .Where(item => item.ConnectionId == connection.Id
-                    && item.ResourceType == "Group"
-                    && item.DeletedAt == null
-                    && groupIds.Contains(item.EntityId))
-                .ToDictionaryAsync(item => item.EntityId, cancellationToken);
-            groupsBySubject = memberships
-                .Where(item => groupLinks.ContainsKey(item.UserGroupId))
-                .GroupBy(item => item.SubjectId, StringComparer.Ordinal)
-                .ToDictionary(
-                    group => group.Key,
-                    group => (IReadOnlyList<SqlOSScimExternalId>)group
-                        .Select(item => groupLinks[item.UserGroupId])
-                        .ToList(),
-                    StringComparer.Ordinal);
-        }
+        var groupsByUser = selection.Includes("groups")
+            ? await LoadGroupLinksByUserAsync(connection.Id, userIds, cancellationToken)
+            : new Dictionary<string, IReadOnlyList<SqlOSScimExternalId>>(StringComparer.Ordinal);
         var resources = new JsonArray();
         foreach (var link in pageLinks)
         {
             if (users.TryGetValue(link.EntityId, out var user))
             {
                 membershipActivity.TryGetValue(link.EntityId, out var membershipIsActive);
-                groupsBySubject.TryGetValue(link.FgaSubjectId ?? string.Empty, out var groupLinks);
+                groupsByUser.TryGetValue(link.EntityId, out var groupLinks);
                 resources.Add(ToScimUser(
                     user,
                     link,
@@ -423,9 +394,7 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken = default)
     {
         var selection = CreateAttributeSelection(attributes, excludedAttributes);
-        var query = _context.Set<SqlOSScimExternalId>()
-            .AsNoTracking()
-            .Where(x => x.ConnectionId == connection.Id && x.ResourceType == "Group" && x.DeletedAt == null);
+        var query = LiveGroupLinks(connection.Id).AsNoTracking();
 
         if (!string.IsNullOrWhiteSpace(filter))
         {
@@ -448,41 +417,13 @@ internal sealed class SqlOSScimService
             .Take(take)
             .ToListAsync(cancellationToken);
         var groupIds = pageLinks.Select(link => link.EntityId).ToList();
-        if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
-        {
-            return ListResponse([], 0, resolvedStart);
-        }
-        var groups = await _context.Set<SqlOSFgaUserGroup>()
+        var groups = await _context.Set<SqlOSScimGroup>()
             .AsNoTracking()
             .Where(group => groupIds.Contains(group.Id))
             .ToDictionaryAsync(group => group.Id, cancellationToken);
-        var membersByGroup = new Dictionary<string, IReadOnlyList<SqlOSScimExternalId>>(StringComparer.Ordinal);
-        if (selection.Includes("members"))
-        {
-            var memberships = await _context.Set<SqlOSFgaUserGroupMembership>()
-                .AsNoTracking()
-                .Where(item => groupIds.Contains(item.UserGroupId))
-                .Select(item => new { item.UserGroupId, item.SubjectId })
-                .ToListAsync(cancellationToken);
-            var subjectIds = memberships.Select(item => item.SubjectId).Distinct().ToList();
-            var userLinks = await _context.Set<SqlOSScimExternalId>()
-                .AsNoTracking()
-                .Where(item => item.ConnectionId == connection.Id
-                    && item.ResourceType == "User"
-                    && item.DeletedAt == null
-                    && item.FgaSubjectId != null
-                    && subjectIds.Contains(item.FgaSubjectId))
-                .ToDictionaryAsync(item => item.FgaSubjectId!, cancellationToken);
-            membersByGroup = memberships
-                .Where(item => userLinks.ContainsKey(item.SubjectId))
-                .GroupBy(item => item.UserGroupId, StringComparer.Ordinal)
-                .ToDictionary(
-                    group => group.Key,
-                    group => (IReadOnlyList<SqlOSScimExternalId>)group
-                        .Select(item => userLinks[item.SubjectId])
-                        .ToList(),
-                    StringComparer.Ordinal);
-        }
+        var membersByGroup = selection.Includes("members")
+            ? await LoadMemberLinksByGroupAsync(connection.Id, groupIds, cancellationToken)
+            : new Dictionary<string, IReadOnlyList<SqlOSScimExternalId>>(StringComparer.Ordinal);
         var resources = new JsonArray();
         foreach (var link in pageLinks)
         {
@@ -502,14 +443,12 @@ internal sealed class SqlOSScimService
         string? attributes = null,
         string? excludedAttributes = null,
         CancellationToken cancellationToken = default)
-        => !SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context)
-            ? throw new SqlOSScimException(StatusCodes.Status501NotImplemented, "SCIM group provisioning requires Fga.Enabled = true.")
-            : await ToScimGroupAsync(
-                connection,
-                await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken),
-                attributes,
-                excludedAttributes,
-                cancellationToken);
+        => await ToScimGroupAsync(
+            connection,
+            await GetRequiredGroupLinkAsync(connection.Id, id, cancellationToken),
+            attributes,
+            excludedAttributes,
+            cancellationToken);
 
     public Task<JsonObject> CreateGroupAsync(
         SqlOSScimConnection connection,
@@ -519,15 +458,14 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken = default)
         => RunProjectedAtomicAsync(attributes, excludedAttributes, async () =>
         {
-            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
             var request = ParseGroup(payload);
             var existing = await FindGroupLinkAsync(connection.Id, request.DisplayName, request.ExternalId, cancellationToken);
-            if (existing is { DeletedAt: null })
+            if (existing != null && await IsLiveGroupLinkAsync(existing, cancellationToken))
             {
                 throw new SqlOSScimException(StatusCodes.Status409Conflict, "A SCIM group with the same displayName or externalId already exists.", "uniqueness");
             }
-            if (existing is { DeletedAt: not null }
+            if (existing != null
                 && !string.Equals(existing.ExternalId, request.ExternalId, StringComparison.Ordinal))
             {
                 throw new SqlOSScimException(
@@ -548,23 +486,22 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken = default)
         => RunProjectedAtomicAsync(attributes, excludedAttributes, async () =>
         {
-            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
-            var link = await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken);
+            var link = await GetRequiredGroupLinkAsync(connection.Id, id, cancellationToken);
             return await WriteGroupCoreAsync(connection, link, ParseGroup(payload), payload, createdResource: false, includeResponseResource: true, attributes, excludedAttributes, cancellationToken);
         }, cancellationToken);
 
     public async Task<JsonObject> UpsertGroupAsync(SqlOSScimConnection connection, JsonObject payload, bool replace, CancellationToken cancellationToken = default)
         => await RunAtomicAsync(async () =>
         {
-            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
             var request = ParseGroup(payload, validateSchemas: false);
             var routeId = ReadString(payload, "id");
             var link = !string.IsNullOrWhiteSpace(routeId)
-                ? await GetRequiredGroupLinkAsync(connection.Id, routeId, includeDeleted: false, cancellationToken)
+                ? await GetRequiredGroupLinkAsync(connection.Id, routeId, cancellationToken)
                 : await FindGroupLinkAsync(connection.Id, request.DisplayName, request.ExternalId, cancellationToken);
-            return await WriteGroupCoreAsync(connection, link, request, payload, createdResource: link == null, includeResponseResource: true, null, null, cancellationToken);
+            var created = link == null || !await IsLiveGroupLinkAsync(link, cancellationToken);
+            return await WriteGroupCoreAsync(connection, link, request, payload, createdResource: created, includeResponseResource: true, null, null, cancellationToken);
         }, cancellationToken);
 
     public Task<JsonObject> PatchGroupAsync(
@@ -576,15 +513,14 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken = default)
         => RunProjectedAtomicAsync(attributes, excludedAttributes, async () =>
         {
-            RequireFgaForScimGroups();
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
-            var link = await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken);
+            var link = await GetRequiredGroupLinkAsync(connection.Id, id, cancellationToken);
             var state = new ScimGroupState
             {
                 ResourceId = id,
                 DisplayName = link.DisplayName ?? link.EntityId,
                 ExternalId = link.ExternalId,
-                Members = await GetCurrentScimGroupMembersAsync(connection.Id, link.EntityId, cancellationToken)
+                Members = await GetCurrentScimGroupMembersAsync(link.EntityId, cancellationToken)
             };
             foreach (var operation in ReadOperations(payload))
             {
@@ -599,16 +535,30 @@ internal sealed class SqlOSScimService
         => RunAtomicAsync(async () =>
         {
             await LockAndEnsureConnectionAuthorityAsync(connection, cancellationToken);
-            RequireFgaForScimGroups();
-            var link = await GetRequiredGroupLinkAsync(connection.Id, id, includeDeleted: false, cancellationToken);
-            var group = await _context.Set<SqlOSFgaUserGroup>().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-            if (group != null)
+            var link = await GetRequiredGroupLinkAsync(connection.Id, id, cancellationToken);
+            // The directory rows are removed one by one through the change tracker, so a host
+            // that follows them sees every member leave and then the group go.
+            var directoryGroup = await _context.Set<SqlOSScimGroup>().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+            if (directoryGroup != null)
             {
-                var memberships = await _context.Set<SqlOSFgaUserGroupMembership>()
-                    .Where(x => x.UserGroupId == group.Id)
+                var members = await _context.Set<SqlOSScimGroupMember>()
+                    .Where(x => x.GroupId == directoryGroup.Id)
                     .ToListAsync(cancellationToken);
-                _context.Set<SqlOSFgaUserGroupMembership>().RemoveRange(memberships);
-                await RevokeManagedGrantsForGroupAsync(connection, group.Id, cancellationToken);
+                _context.Set<SqlOSScimGroupMember>().RemoveRange(members);
+                _context.Set<SqlOSScimGroup>().Remove(directoryGroup);
+            }
+
+            if (SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+            {
+                var group = await _context.Set<SqlOSFgaUserGroup>().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+                if (group != null)
+                {
+                    var memberships = await _context.Set<SqlOSFgaUserGroupMembership>()
+                        .Where(x => x.UserGroupId == group.Id)
+                        .ToListAsync(cancellationToken);
+                    _context.Set<SqlOSFgaUserGroupMembership>().RemoveRange(memberships);
+                    await RevokeManagedGrantsForGroupAsync(connection, group.Id, cancellationToken);
+                }
             }
 
             link.IsActive = false;
@@ -811,7 +761,7 @@ internal sealed class SqlOSScimService
         CancellationToken cancellationToken)
     {
         var duplicate = await FindGroupLinkAsync(connection.Id, request.DisplayName, request.ExternalId, cancellationToken);
-        if (duplicate != null && duplicate.Id != link?.Id && duplicate.DeletedAt == null)
+        if (duplicate != null && duplicate.Id != link?.Id && await IsLiveGroupLinkAsync(duplicate, cancellationToken))
         {
             throw new SqlOSScimException(StatusCodes.Status409Conflict, "A SCIM group with the same displayName or externalId already exists.", "uniqueness");
         }
@@ -821,61 +771,47 @@ internal sealed class SqlOSScimService
             throw new SqlOSScimException(StatusCodes.Status413PayloadTooLarge, "SCIM group contains too many members.", "tooMany");
         }
 
-        var desiredMemberSubjectIds = await ResolveMemberSubjectIdsAsync(connection.Id, request.Members, cancellationToken);
-
         var now = DateTime.UtcNow;
-        var externalId = request.ExternalId;
-        SqlOSFgaUserGroup? group = null;
-        if (link != null)
+        var fgaEnabled = SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context);
+        var desiredMembers = await ResolveMembersAsync(connection.Id, request.Members, cancellationToken);
+        if (fgaEnabled)
         {
-            group = await _context.Set<SqlOSFgaUserGroup>().FirstOrDefaultAsync(x => x.Id == link.EntityId, cancellationToken);
+            desiredMembers = await EnsureFgaSubjectsAsync(connection, desiredMembers, now, cancellationToken);
         }
 
+        var externalId = request.ExternalId;
+
+        // The directory group is the record of the group. A group that comes back after a delete
+        // keeps the id its link reserved, so the identity provider's stored id stays valid.
+        var groupId = link?.EntityId ?? _cryptoService.GenerateId("grp");
+        var group = await _context.Set<SqlOSScimGroup>().FirstOrDefaultAsync(x => x.Id == groupId, cancellationToken);
         if (group == null)
         {
-            await EnsureFgaSubjectTypeAsync("group", "Group", cancellationToken);
-            var subject = new SqlOSFgaSubject
+            group = new SqlOSScimGroup
             {
-                Id = _cryptoService.GenerateId("subj"),
-                SubjectTypeId = "group",
-                DisplayName = request.DisplayName,
+                Id = groupId,
+                ConnectionId = connection.Id,
                 OrganizationId = connection.OrganizationId,
-                ExternalRef = externalId,
-                CreatedAt = now,
-                UpdatedAt = now
+                CreatedAt = now
             };
-            group = new SqlOSFgaUserGroup
-            {
-                Id = _cryptoService.GenerateId("grp"),
-                SubjectId = subject.Id,
-                Name = request.DisplayName,
-                Description = "SCIM mirrored group",
-                GroupType = "scim",
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-            _context.Set<SqlOSFgaSubject>().Add(subject);
-            _context.Set<SqlOSFgaUserGroup>().Add(group);
+            _context.Set<SqlOSScimGroup>().Add(group);
         }
-        else
-        {
-            group.Name = request.DisplayName;
-            group.UpdatedAt = now;
-            var subject = await _context.Set<SqlOSFgaSubject>().FirstOrDefaultAsync(x => x.Id == group.SubjectId, cancellationToken);
-            if (subject != null)
-            {
-                subject.DisplayName = request.DisplayName;
-                subject.ExternalRef = externalId;
-                subject.UpdatedAt = now;
-            }
-        }
+        group.DisplayName = request.DisplayName;
+        group.ExternalId = externalId;
+        group.UpdatedAt = now;
+
+        // With FGA on, an FGA user group with the same id mirrors the directory group so that
+        // group mappings can grant it roles.
+        var fgaGroup = fgaEnabled
+            ? await EnsureFgaGroupMirrorAsync(connection, groupId, request.DisplayName, externalId, now, cancellationToken)
+            : null;
 
         link = await UpsertExternalLinkAsync(
             connection.Id,
             "Group",
             externalId,
-            group.Id,
-            group.SubjectId,
+            groupId,
+            fgaGroup?.SubjectId ?? link?.FgaSubjectId,
             null,
             null,
             request.DisplayName,
@@ -887,17 +823,83 @@ internal sealed class SqlOSScimService
             cancellationToken,
             link);
         link.DeletedAt = null;
-        await ReplaceGroupMembersAsync(connection, group, externalId, desiredMemberSubjectIds, cancellationToken);
-        await ApplyGroupMappingsAsync(connection, group, externalId, request.DisplayName, cancellationToken);
+
+        var (addedUserIds, removedUserIds) = await ReplaceDirectoryGroupMembersAsync(group, desiredMembers.Keys.ToList(), now, cancellationToken);
+        IReadOnlyList<string>? addedSubjectIds = null;
+        IReadOnlyList<string>? removedSubjectIds = null;
+        if (fgaGroup != null)
+        {
+            (addedSubjectIds, removedSubjectIds) = await ReplaceFgaGroupMembersAsync(
+                fgaGroup,
+                desiredMembers.Values.Select(subjectId => subjectId!).ToHashSet(StringComparer.Ordinal),
+                cancellationToken);
+        }
+        await RecordGroupMembershipDeltaAsync(connection, groupId, externalId, "scim.group.member_removed", removedUserIds, removedSubjectIds, cancellationToken);
+        await RecordGroupMembershipDeltaAsync(connection, groupId, externalId, "scim.group.member_added", addedUserIds, addedSubjectIds, cancellationToken);
+        if (fgaGroup != null)
+        {
+            await ApplyGroupMappingsAsync(connection, fgaGroup, externalId, request.DisplayName, cancellationToken);
+        }
 
         connection.LastSyncAt = now;
         var action = createdResource ? "scim.group.created" : "scim.group.updated";
-        await RecordSyncEventAsync(connection, "Group", group.Id, externalId, action, "success", null, sourcePayload, cancellationToken);
-        await RecordAuditAsync(action, connection.OrganizationId, "Group", group.Id, externalId, sourcePayload, cancellationToken);
+        await RecordSyncEventAsync(connection, "Group", groupId, externalId, action, "success", null, sourcePayload, cancellationToken);
+        await RecordAuditAsync(action, connection.OrganizationId, "Group", groupId, externalId, sourcePayload, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
         return includeResponseResource
             ? await ToScimGroupAsync(connection, link, attributes, excludedAttributes, cancellationToken)
-            : new JsonObject { ["schemas"] = new JsonArray(GroupSchema), ["id"] = group.Id };
+            : new JsonObject { ["schemas"] = new JsonArray(GroupSchema), ["id"] = groupId };
+    }
+
+    private async Task<SqlOSFgaUserGroup> EnsureFgaGroupMirrorAsync(
+        SqlOSScimConnection connection,
+        string groupId,
+        string displayName,
+        string? externalId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var group = await _context.Set<SqlOSFgaUserGroup>().FirstOrDefaultAsync(x => x.Id == groupId, cancellationToken);
+        if (group == null)
+        {
+            await EnsureFgaSubjectTypeAsync("group", "Group", cancellationToken);
+            var subject = new SqlOSFgaSubject
+            {
+                Id = _cryptoService.GenerateId("subj"),
+                SubjectTypeId = "group",
+                DisplayName = displayName,
+                OrganizationId = connection.OrganizationId,
+                ExternalRef = externalId,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            group = new SqlOSFgaUserGroup
+            {
+                Id = groupId,
+                SubjectId = subject.Id,
+                Name = displayName,
+                Description = "SCIM mirrored group",
+                GroupType = "scim",
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            _context.Set<SqlOSFgaSubject>().Add(subject);
+            _context.Set<SqlOSFgaUserGroup>().Add(group);
+        }
+        else
+        {
+            group.Name = displayName;
+            group.UpdatedAt = now;
+            var subject = await _context.Set<SqlOSFgaSubject>().FirstOrDefaultAsync(x => x.Id == group.SubjectId, cancellationToken);
+            if (subject != null)
+            {
+                subject.DisplayName = displayName;
+                subject.ExternalRef = externalId;
+                subject.UpdatedAt = now;
+            }
+        }
+
+        return group;
     }
 
     private async Task LockAndEnsureConnectionAuthorityAsync(
@@ -1261,14 +1263,6 @@ internal sealed class SqlOSScimService
         membership.IsActive = active;
     }
 
-    private void RequireFgaForScimGroups()
-    {
-        if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
-        {
-            throw new SqlOSScimException(StatusCodes.Status501NotImplemented, "SCIM group provisioning requires Fga.Enabled = true.");
-        }
-    }
-
     private async Task<string?> EnsureFgaUserAsync(
         SqlOSScimConnection connection,
         SqlOSUser user,
@@ -1369,6 +1363,13 @@ internal sealed class SqlOSScimService
             session.RevocationReason = "scim_deprovisioned";
         }
 
+        // A deprovisioned person leaves this connection's directory groups. The rows are deleted
+        // through the change tracker so a host that follows them sees each one go.
+        var directoryMemberships = await _context.Set<SqlOSScimGroupMember>()
+            .Where(x => x.UserId == userId && x.Group!.ConnectionId == connection.Id)
+            .ToListAsync(cancellationToken);
+        _context.Set<SqlOSScimGroupMember>().RemoveRange(directoryMemberships);
+
         if (!string.IsNullOrWhiteSpace(fgaSubjectId) && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
         {
             var fgaUser = await _context.Set<SqlOSFgaUser>()
@@ -1388,10 +1389,43 @@ internal sealed class SqlOSScimService
         }
     }
 
-    private async Task ReplaceGroupMembersAsync(
-        SqlOSScimConnection connection,
+    /// <summary>
+    /// Makes the directory group's members exactly the given users, adding and deleting rows
+    /// through the change tracker, and returns who was added and who was removed.
+    /// </summary>
+    private async Task<(IReadOnlyList<string> Added, IReadOnlyList<string> Removed)> ReplaceDirectoryGroupMembersAsync(
+        SqlOSScimGroup group,
+        IReadOnlyCollection<string> desiredUserIds,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var desired = desiredUserIds.ToHashSet(StringComparer.Ordinal);
+        var existing = await _context.Set<SqlOSScimGroupMember>()
+            .Where(x => x.GroupId == group.Id)
+            .ToListAsync(cancellationToken);
+        var remove = existing.Where(x => !desired.Contains(x.UserId)).ToList();
+        _context.Set<SqlOSScimGroupMember>().RemoveRange(remove);
+
+        var existingUserIds = existing.Select(x => x.UserId).ToHashSet(StringComparer.Ordinal);
+        var added = desired
+            .Where(userId => !existingUserIds.Contains(userId))
+            .OrderBy(userId => userId, StringComparer.Ordinal)
+            .ToList();
+        foreach (var userId in added)
+        {
+            _context.Set<SqlOSScimGroupMember>().Add(new SqlOSScimGroupMember
+            {
+                GroupId = group.Id,
+                UserId = userId,
+                CreatedAt = now
+            });
+        }
+
+        return (added, remove.Select(x => x.UserId).OrderBy(userId => userId, StringComparer.Ordinal).ToList());
+    }
+
+    private async Task<(IReadOnlyList<string> Added, IReadOnlyList<string> Removed)> ReplaceFgaGroupMembersAsync(
         SqlOSFgaUserGroup group,
-        string? groupExternalId,
         IReadOnlySet<string> desiredSubjectIds,
         CancellationToken cancellationToken)
     {
@@ -1416,55 +1450,118 @@ internal sealed class SqlOSScimService
             });
         }
 
-        await RecordGroupMembershipDeltaAsync(
-            connection,
-            group,
-            groupExternalId,
-            "scim.group.member_removed",
-            remove.Select(item => item.SubjectId).ToList(),
-            cancellationToken);
-        await RecordGroupMembershipDeltaAsync(
-            connection,
-            group,
-            groupExternalId,
-            "scim.group.member_added",
-            addSubjectIds,
-            cancellationToken);
+        return (addSubjectIds, remove.Select(item => item.SubjectId).ToList());
     }
 
+    /// <summary>
+    /// Records one membership change. The event always names the users. With FGA on it also
+    /// names the FGA subjects and counts them, as it did before directory groups existed.
+    /// </summary>
     private async Task RecordGroupMembershipDeltaAsync(
         SqlOSScimConnection connection,
-        SqlOSFgaUserGroup group,
+        string groupId,
         string? groupExternalId,
         string action,
-        IReadOnlyCollection<string> subjectIds,
+        IReadOnlyCollection<string> userIds,
+        IReadOnlyCollection<string>? subjectIds,
         CancellationToken cancellationToken)
     {
-        if (subjectIds.Count == 0)
+        // With FGA on the two lists name the same people, once by user and once by subject.
+        var memberCount = Math.Max(userIds.Count, subjectIds?.Count ?? 0);
+        if (memberCount == 0)
         {
             return;
         }
 
-        var auditedSubjectIds = subjectIds
-            .OrderBy(subjectId => subjectId, StringComparer.Ordinal)
+        var auditedUserIds = userIds
+            .OrderBy(userId => userId, StringComparer.Ordinal)
             .Take(MaxAuditedMembershipSubjectIds)
             .ToArray();
-        var data = new
+        object data;
+        if (subjectIds == null)
         {
-            groupId = group.Id,
-            memberCount = subjectIds.Count,
-            subjectIds = auditedSubjectIds,
-            truncated = subjectIds.Count > auditedSubjectIds.Length
-        };
-        await RecordSyncEventAsync(connection, "Group", group.Id, groupExternalId, action, "success", null, data, cancellationToken);
-        await RecordAuditAsync(action, connection.OrganizationId, "Group", group.Id, groupExternalId, data, cancellationToken);
+            data = new
+            {
+                groupId,
+                memberCount,
+                userIds = auditedUserIds,
+                truncated = memberCount > auditedUserIds.Length
+            };
+        }
+        else
+        {
+            var auditedSubjectIds = subjectIds
+                .OrderBy(subjectId => subjectId, StringComparer.Ordinal)
+                .Take(MaxAuditedMembershipSubjectIds)
+                .ToArray();
+            data = new
+            {
+                groupId,
+                memberCount,
+                subjectIds = auditedSubjectIds,
+                userIds = auditedUserIds,
+                truncated = memberCount > auditedSubjectIds.Length
+            };
+        }
+        await RecordSyncEventAsync(connection, "Group", groupId, groupExternalId, action, "success", null, data, cancellationToken);
+        await RecordAuditAsync(action, connection.OrganizationId, "Group", groupId, groupExternalId, data, cancellationToken);
     }
 
-    private async Task<IReadOnlySet<string>> ResolveMemberSubjectIdsAsync(
+    /// <summary>
+    /// Gives each member an FGA subject when it has none. A person has none when the directory
+    /// provisioned them while FGA was off and FGA was turned on later.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, string?>> EnsureFgaSubjectsAsync(
+        SqlOSScimConnection connection,
+        IReadOnlyDictionary<string, string?> members,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var withoutSubject = members.Where(member => member.Value == null).Select(member => member.Key).ToList();
+        if (withoutSubject.Count == 0)
+        {
+            return members;
+        }
+
+        var result = new Dictionary<string, string?>(members, StringComparer.Ordinal);
+        var links = await _context.Set<SqlOSScimExternalId>()
+            .Where(x => x.ConnectionId == connection.Id
+                && x.ResourceType == "User"
+                && x.IsActive
+                && x.DeletedAt == null
+                && withoutSubject.Contains(x.EntityId))
+            .ToListAsync(cancellationToken);
+        var users = await _context.Set<SqlOSUser>()
+            .Where(x => withoutSubject.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, cancellationToken);
+        foreach (var link in links)
+        {
+            var user = users[link.EntityId];
+            link.FgaSubjectId = await EnsureFgaUserAsync(
+                connection,
+                user,
+                link.DisplayName ?? user.DisplayName,
+                link.PrimaryEmail ?? user.DefaultEmail,
+                user.IsActive,
+                now,
+                cancellationToken);
+            result[link.EntityId] = link.FgaSubjectId;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Resolves SCIM member values to users of this directory connection. The result maps each
+    /// user id to the user's FGA subject id, which a person provisioned while FGA was off does
+    /// not have yet.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, string?>> ResolveMembersAsync(
         string connectionId,
         IReadOnlyList<string> values,
         CancellationToken cancellationToken)
     {
+        var members = new Dictionary<string, string?>(StringComparer.Ordinal);
         var normalizedValues = values
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .Select(value => value.Trim())
@@ -1472,7 +1569,7 @@ internal sealed class SqlOSScimService
             .ToList();
         if (normalizedValues.Count == 0)
         {
-            return new HashSet<string>(StringComparer.Ordinal);
+            return members;
         }
 
         var candidates = await _context.Set<SqlOSScimExternalId>()
@@ -1481,32 +1578,31 @@ internal sealed class SqlOSScimService
                 && x.ResourceType == "User"
                 && x.IsActive
                 && x.DeletedAt == null
-                && x.FgaSubjectId != null
                 && (normalizedValues.Contains(x.EntityId)
                     || (x.ExternalId != null && normalizedValues.Contains(x.ExternalId))))
             .Select(x => new { x.EntityId, x.ExternalId, x.FgaSubjectId })
             .ToListAsync(cancellationToken);
 
-        var entitySubjects = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        var externalSubjects = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var subjectByUser = candidates.ToDictionary(x => x.EntityId, x => x.FgaSubjectId, StringComparer.Ordinal);
+        var usersByEntityId = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var usersByExternalId = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var candidate in candidates)
         {
-            AddMemberLookup(entitySubjects, candidate.EntityId, candidate.FgaSubjectId!);
+            AddMemberLookup(usersByEntityId, candidate.EntityId, candidate.EntityId);
             if (!string.IsNullOrWhiteSpace(candidate.ExternalId))
             {
-                AddMemberLookup(externalSubjects, candidate.ExternalId, candidate.FgaSubjectId!);
+                AddMemberLookup(usersByExternalId, candidate.ExternalId, candidate.EntityId);
             }
         }
 
-        var subjectIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var value in normalizedValues)
         {
             var matches = new HashSet<string>(StringComparer.Ordinal);
-            if (entitySubjects.TryGetValue(value, out var entityMatches))
+            if (usersByEntityId.TryGetValue(value, out var entityMatches))
             {
                 matches.UnionWith(entityMatches);
             }
-            if (externalSubjects.TryGetValue(value, out var externalMatches))
+            if (usersByExternalId.TryGetValue(value, out var externalMatches))
             {
                 matches.UnionWith(externalMatches);
             }
@@ -1518,34 +1614,85 @@ internal sealed class SqlOSScimService
             {
                 throw new SqlOSScimException(StatusCodes.Status409Conflict, $"SCIM group member '{value}' is ambiguous in this directory connection.", "uniqueness");
             }
-            subjectIds.Add(matches.Single());
+            var userId = matches.Single();
+            members[userId] = subjectByUser[userId];
         }
-        return subjectIds;
+        return members;
     }
 
     private static void AddMemberLookup(
         IDictionary<string, HashSet<string>> lookup,
         string key,
-        string subjectId)
+        string userId)
     {
-        if (!lookup.TryGetValue(key, out var subjects))
+        if (!lookup.TryGetValue(key, out var users))
         {
-            subjects = new HashSet<string>(StringComparer.Ordinal);
-            lookup[key] = subjects;
+            users = new HashSet<string>(StringComparer.Ordinal);
+            lookup[key] = users;
         }
-        subjects.Add(subjectId);
+        users.Add(userId);
     }
 
-    private async Task<List<string>> GetCurrentScimGroupMembersAsync(string connectionId, string groupId, CancellationToken cancellationToken)
+    private async Task<List<string>> GetCurrentScimGroupMembersAsync(string groupId, CancellationToken cancellationToken)
+        => await _context.Set<SqlOSScimGroupMember>()
+            .Where(x => x.GroupId == groupId)
+            .Select(x => x.UserId)
+            .ToListAsync(cancellationToken);
+
+    /// <summary>The live user links of each group's members, keyed by group id.</summary>
+    private async Task<Dictionary<string, IReadOnlyList<SqlOSScimExternalId>>> LoadMemberLinksByGroupAsync(
+        string connectionId,
+        IReadOnlyCollection<string> groupIds,
+        CancellationToken cancellationToken)
     {
-        var subjectIds = await _context.Set<SqlOSFgaUserGroupMembership>()
-            .Where(x => x.UserGroupId == groupId)
-            .Select(x => x.SubjectId)
+        var members = await _context.Set<SqlOSScimGroupMember>()
+            .AsNoTracking()
+            .Where(item => groupIds.Contains(item.GroupId))
+            .Select(item => new { item.GroupId, item.UserId })
             .ToListAsync(cancellationToken);
-        return await _context.Set<SqlOSScimExternalId>()
-            .Where(x => x.ConnectionId == connectionId && x.ResourceType == "User" && x.FgaSubjectId != null && subjectIds.Contains(x.FgaSubjectId))
-            .Select(x => x.EntityId)
+        var userIds = members.Select(item => item.UserId).Distinct().ToList();
+        var userLinks = await _context.Set<SqlOSScimExternalId>()
+            .AsNoTracking()
+            .Where(item => item.ConnectionId == connectionId
+                && item.ResourceType == "User"
+                && item.DeletedAt == null
+                && userIds.Contains(item.EntityId))
+            .ToDictionaryAsync(item => item.EntityId, cancellationToken);
+        return members
+            .Where(item => userLinks.ContainsKey(item.UserId))
+            .GroupBy(item => item.GroupId, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<SqlOSScimExternalId>)group.Select(item => userLinks[item.UserId]).ToList(),
+                StringComparer.Ordinal);
+    }
+
+    /// <summary>The live group links of the directory groups each user is in, keyed by user id.</summary>
+    private async Task<Dictionary<string, IReadOnlyList<SqlOSScimExternalId>>> LoadGroupLinksByUserAsync(
+        string connectionId,
+        IReadOnlyCollection<string> userIds,
+        CancellationToken cancellationToken)
+    {
+        var members = await _context.Set<SqlOSScimGroupMember>()
+            .AsNoTracking()
+            .Where(item => userIds.Contains(item.UserId) && item.Group!.ConnectionId == connectionId)
+            .Select(item => new { item.GroupId, item.UserId })
             .ToListAsync(cancellationToken);
+        var groupIds = members.Select(item => item.GroupId).Distinct().ToList();
+        var groupLinks = await _context.Set<SqlOSScimExternalId>()
+            .AsNoTracking()
+            .Where(item => item.ConnectionId == connectionId
+                && item.ResourceType == "Group"
+                && item.DeletedAt == null
+                && groupIds.Contains(item.EntityId))
+            .ToDictionaryAsync(item => item.EntityId, cancellationToken);
+        return members
+            .Where(item => groupLinks.ContainsKey(item.GroupId))
+            .GroupBy(item => item.UserId, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<SqlOSScimExternalId>)group.Select(item => groupLinks[item.GroupId]).ToList(),
+                StringComparer.Ordinal);
     }
 
     private async Task ApplyGroupMappingsAsync(SqlOSScimConnection connection, SqlOSFgaUserGroup group, string? externalId, string displayName, CancellationToken cancellationToken)
@@ -1853,13 +2000,26 @@ internal sealed class SqlOSScimService
                 && (includeDeleted || x.DeletedAt == null), cancellationToken)
             ?? throw new SqlOSScimException(StatusCodes.Status404NotFound, "SCIM user not found.");
 
-    private async Task<SqlOSScimExternalId> GetRequiredGroupLinkAsync(string connectionId, string id, bool includeDeleted, CancellationToken cancellationToken)
-        => await _context.Set<SqlOSScimExternalId>()
-            .FirstOrDefaultAsync(x => x.ConnectionId == connectionId
-                && x.ResourceType == "Group"
-                && x.EntityId == id
-                && (includeDeleted || x.DeletedAt == null), cancellationToken)
+    private async Task<SqlOSScimExternalId> GetRequiredGroupLinkAsync(string connectionId, string id, CancellationToken cancellationToken)
+        => await LiveGroupLinks(connectionId).FirstOrDefaultAsync(x => x.EntityId == id, cancellationToken)
             ?? throw new SqlOSScimException(StatusCodes.Status404NotFound, "SCIM group not found.");
+
+    /// <summary>
+    /// The connection's groups as the identity provider sees them: a link that is not deleted
+    /// and whose directory group exists. A link left from before directory groups existed,
+    /// whose group could not be copied, counts as a group that is gone. The identity provider
+    /// then creates it again and sends its members, and the link keeps the id it reserved.
+    /// </summary>
+    private IQueryable<SqlOSScimExternalId> LiveGroupLinks(string connectionId)
+        => _context.Set<SqlOSScimExternalId>()
+            .Where(x => x.ConnectionId == connectionId
+                && x.ResourceType == "Group"
+                && x.DeletedAt == null
+                && _context.Set<SqlOSScimGroup>().Any(group => group.Id == x.EntityId));
+
+    private async Task<bool> IsLiveGroupLinkAsync(SqlOSScimExternalId link, CancellationToken cancellationToken)
+        => link.DeletedAt == null
+            && await _context.Set<SqlOSScimGroup>().AnyAsync(group => group.Id == link.EntityId, cancellationToken);
 
     private async Task<SqlOSScimExternalId> UpsertExternalLinkAsync(
         string connectionId,
@@ -1922,22 +2082,10 @@ internal sealed class SqlOSScimService
             .Select(x => (bool?)x.IsActive)
             .FirstOrDefaultAsync(cancellationToken) ?? false;
         IReadOnlyList<SqlOSScimExternalId> groupLinks = [];
-        if (selection.Includes("groups")
-            && !string.IsNullOrWhiteSpace(link.FgaSubjectId)
-            && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+        if (selection.Includes("groups"))
         {
-            var groupIds = await _context.Set<SqlOSFgaUserGroupMembership>()
-                .AsNoTracking()
-                .Where(x => x.SubjectId == link.FgaSubjectId)
-                .Select(x => x.UserGroupId)
-                .ToListAsync(cancellationToken);
-            groupLinks = await _context.Set<SqlOSScimExternalId>()
-                .AsNoTracking()
-                .Where(x => x.ConnectionId == connection.Id
-                    && x.ResourceType == "Group"
-                    && x.DeletedAt == null
-                    && groupIds.Contains(x.EntityId))
-                .ToListAsync(cancellationToken);
+            var groupsByUser = await LoadGroupLinksByUserAsync(connection.Id, [user.Id], cancellationToken);
+            groupLinks = groupsByUser.GetValueOrDefault(user.Id) ?? [];
         }
         return ToScimUser(user, link, selection, membershipIsActive, groupLinks);
     }
@@ -1997,9 +2145,7 @@ internal sealed class SqlOSScimService
             }
             result["emails"] = emails;
         }
-        if (selection.Includes("groups")
-            && !string.IsNullOrWhiteSpace(link.FgaSubjectId)
-            && SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context))
+        if (selection.Includes("groups"))
         {
             result["groups"] = new JsonArray(groupLinks.Select(x =>
             {
@@ -2021,7 +2167,7 @@ internal sealed class SqlOSScimService
         string? excludedAttributes,
         CancellationToken cancellationToken)
     {
-        var group = await _context.Set<SqlOSFgaUserGroup>()
+        var group = await _context.Set<SqlOSScimGroup>()
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == link.EntityId, cancellationToken)
             ?? throw new SqlOSScimException(StatusCodes.Status404NotFound, "SCIM group not found.");
@@ -2029,25 +2175,14 @@ internal sealed class SqlOSScimService
         IReadOnlyList<SqlOSScimExternalId> userLinks = [];
         if (selection.Includes("members"))
         {
-            var subjectIds = await _context.Set<SqlOSFgaUserGroupMembership>()
-                .AsNoTracking()
-                .Where(x => x.UserGroupId == group.Id)
-                .Select(x => x.SubjectId)
-                .ToListAsync(cancellationToken);
-            userLinks = await _context.Set<SqlOSScimExternalId>()
-                .AsNoTracking()
-                .Where(x => x.ConnectionId == connection.Id
-                    && x.ResourceType == "User"
-                    && x.DeletedAt == null
-                    && x.FgaSubjectId != null
-                    && subjectIds.Contains(x.FgaSubjectId))
-                .ToListAsync(cancellationToken);
+            var membersByGroup = await LoadMemberLinksByGroupAsync(connection.Id, [group.Id], cancellationToken);
+            userLinks = membersByGroup.GetValueOrDefault(group.Id) ?? [];
         }
         return ToScimGroup(group, link, selection, userLinks);
     }
 
     private JsonObject ToScimGroup(
-        SqlOSFgaUserGroup group,
+        SqlOSScimGroup group,
         SqlOSScimExternalId link,
         ScimAttributeSelection selection,
         IReadOnlyList<SqlOSScimExternalId> userLinks)
@@ -2070,7 +2205,7 @@ internal sealed class SqlOSScimService
             }
         }
         AddSelected(result, selection, "externalId", link.ExternalId);
-        AddSelected(result, selection, "displayName", link.DisplayName ?? group.Name);
+        AddSelected(result, selection, "displayName", link.DisplayName ?? group.DisplayName);
         if (selection.Includes("members"))
         {
             result["members"] = new JsonArray(userLinks.Select(x =>

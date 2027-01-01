@@ -59,6 +59,87 @@ public sealed partial class SqlOSAdminService
         return expired.Count;
     }
 
+    /// <summary>
+    /// Copies groups from the FGA mirror into the directory tables. Before directory groups
+    /// existed, a group and its members were kept only in the FGA mirror. This runs at startup
+    /// and does nothing once every live group link has its directory group.
+    ///
+    /// The members of such a group can only be read from FGA, so nothing is copied while FGA is
+    /// off. Until it is copied, the group answers "not found" to the identity provider, which
+    /// then creates it again and sends its members. A group is never copied without its members.
+    /// </summary>
+    public async Task BackfillScimDirectoryGroupsAsync(CancellationToken cancellationToken = default)
+    {
+        if (!SqlOS.Database.SqlOSModelContext.IsRuntimeFgaEnabled(_context)
+            || !await GroupLinksWithoutDirectoryGroup().AnyAsync(cancellationToken))
+        {
+            return;
+        }
+
+        await RunScimAdminAtomicAsync(async () =>
+        {
+            if (_context.Database.IsRelational())
+            {
+                // Another instance may be copying a large directory. Wait for it instead of
+                // failing this instance's startup; once it is done there is nothing left to copy.
+                await SqlOSDatabase.AcquireExclusiveTransactionLockAsync(
+                    _context.Database,
+                    "SqlOS:ScimDirectoryGroupBackfill",
+                    TimeSpan.FromMinutes(5),
+                    "Could not acquire the SCIM directory group backfill lock.",
+                    cancellationToken);
+            }
+
+            var links = await GroupLinksWithoutDirectoryGroup().ToListAsync(cancellationToken);
+            var organizationByConnection = await _context.Set<SqlOSScimConnection>()
+                .ToDictionaryAsync(connection => connection.Id, connection => connection.OrganizationId, cancellationToken);
+            foreach (var link in links)
+            {
+                _context.Set<SqlOSScimGroup>().Add(new SqlOSScimGroup
+                {
+                    Id = link.EntityId,
+                    ConnectionId = link.ConnectionId,
+                    OrganizationId = organizationByConnection[link.ConnectionId],
+                    DisplayName = link.DisplayName ?? link.EntityId,
+                    ExternalId = link.ExternalId,
+                    CreatedAt = link.CreatedAt,
+                    UpdatedAt = link.UpdatedAt
+                });
+
+                // A mirror membership names an FGA subject. The connection's user link says
+                // which person that subject is.
+                var userIds = await (
+                    from membership in _context.Set<SqlOSFgaUserGroupMembership>()
+                    join user in _context.Set<SqlOSScimExternalId>() on membership.SubjectId equals user.FgaSubjectId
+                    where membership.UserGroupId == link.EntityId
+                        && user.ConnectionId == link.ConnectionId
+                        && user.ResourceType == "User"
+                        && user.DeletedAt == null
+                    select user.EntityId)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+                foreach (var userId in userIds)
+                {
+                    _context.Set<SqlOSScimGroupMember>().Add(new SqlOSScimGroupMember
+                    {
+                        GroupId = link.EntityId,
+                        UserId = userId,
+                        CreatedAt = link.CreatedAt
+                    });
+                }
+            }
+
+            await _context.SaveChangesAsync(cancellationToken);
+            return true;
+        }, cancellationToken);
+    }
+
+    private IQueryable<SqlOSScimExternalId> GroupLinksWithoutDirectoryGroup()
+        => _context.Set<SqlOSScimExternalId>()
+            .Where(link => link.ResourceType == "Group"
+                && link.DeletedAt == null
+                && !_context.Set<SqlOSScimGroup>().Any(group => group.Id == link.EntityId));
+
     public async Task ReconcileDisabledScimManagedGrantsAsync(CancellationToken cancellationToken = default)
     {
         var connectionIds = await _context.Set<SqlOSScimManagedGrant>()

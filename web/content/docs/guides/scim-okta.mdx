@@ -23,7 +23,7 @@ order: 2
 
 ## Goal
 
-Okta is the SCIM client and source of lifecycle changes. SqlOS receives the user and group operations, keeps them inside one organization, and mirrors pushed groups into FGA.
+Okta is the SCIM client and source of lifecycle changes. SqlOS receives the user and group operations, keeps the users, groups and members inside one organization, and with FGA on also mirrors pushed groups into FGA.
 
 The safest first proof uses one directly assigned test user and a separate small group for Group Push.
 
@@ -121,7 +121,7 @@ To test Group Push:
 5. Leave immediate membership push enabled for this test.
 6. Confirm the group and members appear in **Fine-Grained Auth > User Groups**.
 
-The group is mirrored but has no product permission by default. Add a [SCIM group mapping](/docs/fga/scim-group-mapping) when the group should grant a known FGA role on a known resource.
+The group has no product permission by default. Add a [SCIM group mapping](/docs/fga/scim-group-mapping) when the group should grant a known FGA role on a known resource. With your own authorization, [follow the directory group from your `SaveChanges`](/docs/guides/scim-directory-sync#follow-directory-groups-in-your-own-authorization) instead.
 
 Remove and re-add one member. Verify the mirrored membership and any inherited mapped access disappear and return without touching manual or unrelated FGA state.
 

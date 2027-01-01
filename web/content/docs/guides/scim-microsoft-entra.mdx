@@ -23,7 +23,7 @@ order: 1
 
 ## Goal
 
-Microsoft Entra is the SCIM client and SqlOS is the service provider. Entra creates, updates, deactivates, and reactivates the organization's users and mirrors assigned groups into SqlOS FGA.
+Microsoft Entra is the SCIM client and SqlOS is the service provider. Entra creates, updates, deactivates, and reactivates the organization's users and pushes assigned groups and their members into SqlOS. SqlOS keeps those directory groups itself, and with FGA on it also mirrors them into FGA.
 
 This guide uses **Sync only assigned users and groups**. It gives you a controlled rollout boundary and makes an accidental tenant-wide first sync much less likely.
 
@@ -90,7 +90,7 @@ Open the group mapping and keep these core values:
 | `objectId` | `externalId` |
 | Members | `members` |
 
-SqlOS mirrors groups and direct membership. A group does not grant a product role until you add a [SCIM group mapping](/docs/fga/scim-group-mapping).
+SqlOS keeps groups and direct membership. A group does not grant a product role by itself. With SqlOS FGA, add a [SCIM group mapping](/docs/fga/scim-group-mapping). With your own authorization, [follow the directory group from your `SaveChanges`](/docs/guides/scim-directory-sync#follow-directory-groups-in-your-own-authorization) and map it by `externalId`, which is the Entra object ID.
 
 ## 4. Limit the first provisioning scope
 
@@ -127,9 +127,9 @@ Assign one small group to the enterprise application and provision it. Start wit
 
 Verify that:
 
-1. The group appears under **Fine-Grained Auth > User Groups**.
+1. The group appears under **Fine-Grained Auth > User Groups**. With FGA off there is no such page: read the group back with `GET /Groups?filter=externalId eq "<object id>"`, or check the organization's **SCIM** tab for the `scim.group.created` and `scim.group.member_added` events.
 2. Its direct members match Entra.
-3. Removing and re-adding one member changes only that mirrored group.
+3. Removing and re-adding one member changes only that group.
 4. An optional SCIM mapping grants the intended role and resource, and removing the member revokes that inherited access.
 
 ## 7. Start the recurring job
@@ -141,7 +141,7 @@ Run this lifecycle smoke test before broad rollout:
 | Change in Entra | Expected SqlOS result |
 | --- | --- |
 | Rename the test user | Names update; identity remains the same |
-| Change a pushed group membership | Mirrored FGA membership updates |
+| Change a pushed group membership | The directory group's members update, and so does the FGA mirror when FGA is on |
 | Unassign or deactivate the user | Organization membership becomes inactive, sessions for that organization are revoked, and SCIM-managed group access disappears |
 | Reassign or reactivate the user | The existing SCIM identity and membership reactivate without duplication |
 

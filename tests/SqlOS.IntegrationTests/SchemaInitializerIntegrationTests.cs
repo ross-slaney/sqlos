@@ -13,7 +13,7 @@ namespace SqlOS.IntegrationTests;
 [TestClass]
 public sealed class SchemaInitializerIntegrationTests
 {
-    private const int CurrentSchemaVersion = 49;
+    private const int CurrentSchemaVersion = 50;
 
     [TestMethod]
     public async Task EnsureSchema_CreatesCoreTables()
@@ -56,6 +56,8 @@ public sealed class SchemaInitializerIntegrationTests
                      "SqlOSScimManagedGrants",
                      "SqlOSScimSyncEvents",
                      "SqlOSScimOperationCommits",
+                     "SqlOSScimGroups",
+                     "SqlOSScimGroupMembers",
                      "SqlOSRateLimitBuckets",
                      "SqlOSPhoneOtpChallenges",
                      "SqlOSCalendarConnections",
