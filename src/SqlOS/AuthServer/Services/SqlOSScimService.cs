@@ -2621,16 +2621,30 @@ internal sealed class SqlOSScimService
     private static bool? ReadBoolean(JsonObject payload, string propertyName)
         => TryGetNode(payload, propertyName) is { } value ? ReadBooleanValue(value, $"SCIM {propertyName} must be a boolean.") : null;
 
+    // Microsoft Entra sends a boolean as the text "True" or "False" unless its Tenant URL carries
+    // the aadOptscim062020 flag, and always does so from Provision on demand. Both spellings of
+    // the two boolean values are accepted; anything else is still refused.
     private static bool ReadBooleanValue(JsonNode? value, string message)
     {
-        try
+        if (value is JsonValue scalar)
         {
-            return value?.GetValue<bool>() ?? throw new InvalidOperationException();
+            if (scalar.TryGetValue<bool>(out var boolean))
+            {
+                return boolean;
+            }
+            if (scalar.TryGetValue<string>(out var text))
+            {
+                if (string.Equals(text, "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                if (string.Equals(text, "false", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
         }
-        catch (InvalidOperationException)
-        {
-            throw new SqlOSScimException(StatusCodes.Status400BadRequest, message, "invalidValue");
-        }
+        throw new SqlOSScimException(StatusCodes.Status400BadRequest, message, "invalidValue");
     }
 
     private static string NormalizeRequired(string? value, string message, int maxLength)

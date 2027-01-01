@@ -124,6 +124,8 @@ SqlOS supports the provider behaviors needed for this flow:
 | Group PATCH | Full member replacement, member add, member remove, and `members[value eq "..."]` removal |
 | Discovery | Service provider configuration plus collection and item reads for resource types and schemas |
 
+PATCH operation names are read in any letter case, so Microsoft Entra's `Add`, `Replace`, and `Remove` work. A boolean such as `active` may arrive as a JSON boolean or as the text `true` or `false` in any letter case, which is how Entra sends it by default. Any other value is refused with `invalidValue`. A PATCH to an attribute SqlOS does not store is refused with `invalidPath`.
+
 Other filter operators such as `co`, `sw`, `pr`, `and`, and `or` are not accepted. Unsupported filters return a SCIM `invalidFilter` error instead of being silently ignored.
 
 SqlOS bounds one PATCH document to 100 operations and one Group resource to 10,000 distinct members. An oversized request fails atomically with `413` and `scimType: "tooMany"`; partition a larger directory group into smaller application-specific groups rather than retrying the same payload.
@@ -304,7 +306,7 @@ WHERE link.ResourceType = 'User'
 
 ## Soft deprovisioning and shared users
 
-Okta commonly deactivates a user with `PATCH` or `PUT` and `active: false`; Entra and other clients may send `DELETE`. SqlOS treats both as soft deprovisioning for that organization:
+Okta and Microsoft Entra commonly deactivate a user with `PATCH` or `PUT` and `active: false`. Entra sends the value as the text `"False"` unless its Tenant URL carries the `aadOptscim062020` flag. Entra and other clients may also send `DELETE`. SqlOS treats all of these as soft deprovisioning for that organization:
 
 - the organization's membership becomes inactive
 - sessions for that organization are revoked

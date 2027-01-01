@@ -48,6 +48,21 @@ The values should look like this:
 
 Do not append `/Users`, `/Groups`, or an organization ID to the Tenant URL. The bearer token already selects one connection and one organization.
 
+### Which Tenant URL to use
+
+Use the Base URL exactly as SqlOS shows it. No flag is needed.
+
+Microsoft Entra has two ways of writing the same changes, and SqlOS accepts both:
+
+| Tenant URL | Form Entra sends | Example: deactivate a user | Example: remove a group member |
+| --- | --- | --- | --- |
+| `https://identity.example.com/sqlos/scim/v2` | Default | `"op": "Replace"`, `"path": "active"`, `"value": "False"` | `"op": "Remove"`, `"path": "members"`, with the member in a `value` list |
+| `https://identity.example.com/sqlos/scim/v2?aadOptscim062020` | SCIM compliant | `"op": "replace"`, `"path": "active"`, `"value": false` | `"op": "remove"`, `"path": "members[value eq \"<id>\"]"` |
+
+In the default form Entra capitalises the operation names and sends `active` as the text `"True"` or `"False"`. SqlOS reads that text as the boolean it stands for, in any letter case, and still refuses a value that is not a boolean, such as `"yes"` or `1`.
+
+**Provision on demand** always sends the default form, even when the Tenant URL carries the flag. Microsoft describes both forms in [Known issues and resolutions with SCIM 2.0 protocol compliance](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility). If your tenant already appends `?aadOptscim062020` to every SCIM application, keep doing so; the result in SqlOS is the same.
+
 ## 2. Create the Entra enterprise application
 
 In the [Microsoft Entra admin center](https://entra.microsoft.com/):
@@ -80,6 +95,8 @@ Open **Provisioning > Mappings > Provision Microsoft Entra ID Users**. Keep the 
 | `surname` | `name.familyName` | Family name |
 | `objectId` | `externalId` | Stable Entra object identifier |
 | The default soft-delete expression | `active` | Deactivate and reactivate the SqlOS organization membership |
+
+Delete every other user mapping that Entra adds by default, such as `title`, `nickName`, `manager`, addresses, phone numbers and the enterprise extension attributes. SqlOS stores only the attributes in this table. Entra can send several changed attributes of a user in one request, and SqlOS refuses a whole PATCH that names an attribute it does not store, so a leftover mapping can also hold back a deactivation that travels in the same request.
 
 Use `mail` instead of `userPrincipalName` for the two email-shaped targets only when the tenant guarantees that `mail` is populated, unique, and stable for every assigned person. The important rule is that `userName`, the SCIM work email, and the SAML email claim use the same canonical work address.
 
@@ -114,7 +131,7 @@ Open **Provisioning > Provision on demand**, select the assigned test user, and 
 4. Match the source user to a SqlOS SCIM resource.
 5. Create or update the user.
 
-Inspect the details rather than accepting a green final banner alone. Confirm the outgoing values for `userName`, work email, `externalId`, names, and `active`.
+Provision on demand sends Entra's default request form whatever the Tenant URL says, so this step also proves that form. Inspect the details rather than accepting a green final banner alone. Confirm the outgoing values for `userName`, work email, `externalId`, names, and `active`.
 
 Then verify SqlOS:
 
@@ -164,6 +181,8 @@ Follow [Pair SCIM provisioning with SAML sign-in](/docs/guides/scim-saml-access-
 | Test Connection fails with `404` | Tenant URL includes the wrong host/path or SCIM is disabled | Use the exact Base URL returned by SqlOS and confirm `EnableScim` |
 | Test Connection fails on lookup | Matching attribute or filter was customized incompatibly | Make `userName` the first match and restore a supported exact `eq` lookup |
 | User is skipped as out of scope | User is not assigned, assignment has not replicated, or a scoping filter excluded it | Confirm **Sync only assigned users and groups**, assignment, and filter evaluation |
+| An update or deactivation fails with `400` and `invalidPath` | A user mapping targets an attribute SqlOS does not store | Delete the mappings that are not in the table in step 3, then provision the user again |
+| A deactivation fails with `400` and `SCIM active must be a boolean.` | SqlOS is older than 11.8.1. Older versions read `active` only as a JSON boolean | Upgrade SqlOS. As a stopgap, `?aadOptscim062020` on the Tenant URL fixes the recurring job but not Provision on demand |
 | Duplicate or conflict response | Email, username, or external ID no longer identifies one resource | Correct the Entra source values; do not change casing or invent a second external ID |
 | Group exists without members | Members were not provisioned/in scope, or the source group is nested | Provision direct members first and inspect the Entra provisioning details |
 

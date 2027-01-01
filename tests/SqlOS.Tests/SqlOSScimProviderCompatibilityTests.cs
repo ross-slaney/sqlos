@@ -1131,6 +1131,191 @@ public sealed class SqlOSScimProviderCompatibilityTests
             "SCIM sync history must not retain write-only password values.");
     }
 
+    // Microsoft Entra sends "False" and "True" as text unless its Tenant URL carries the
+    // aadOptscim062020 flag. The other spellings are accepted so that no client is refused for
+    // the letter case of a boolean.
+    [TestMethod]
+    [DataRow("False", "True")]
+    [DataRow("false", "true")]
+    [DataRow("FALSE", "TRUE")]
+    public async Task EntraTextBoolean_DeactivatesAndReactivatesUser(string falseText, string trueText)
+    {
+        await using var host = await ScimTestHost.CreateAsync();
+        var user = await host.CreateUserAsync($"entra-text-{falseText}");
+
+        using var deactivate = await host.SendJsonAsync(
+            HttpMethod.Patch,
+            $"{ScimBasePath}/Users/{user.Id}",
+            ActivePatch("Replace", JsonValue.Create(falseText)));
+        Assert.AreEqual(HttpStatusCode.OK, deactivate.StatusCode, await deactivate.Content.ReadAsStringAsync());
+        Assert.AreEqual(false, (await ReadObjectAsync(deactivate))["active"]?.GetValue<bool>());
+        Assert.AreEqual(false, (await host.GetResourceAsync($"{ScimBasePath}/Users/{user.Id}"))["active"]?.GetValue<bool>());
+
+        using var reactivate = await host.SendJsonAsync(
+            HttpMethod.Patch,
+            $"{ScimBasePath}/Users/{user.Id}",
+            ActivePatch("Replace", JsonValue.Create(trueText)));
+        Assert.AreEqual(HttpStatusCode.OK, reactivate.StatusCode, await reactivate.Content.ReadAsStringAsync());
+        Assert.AreEqual(true, (await host.GetResourceAsync($"{ScimBasePath}/Users/{user.Id}"))["active"]?.GetValue<bool>());
+    }
+
+    [TestMethod]
+    public async Task TextBoolean_IsAcceptedInPathlessPatch_Create_AndReplace()
+    {
+        await using var host = await ScimTestHost.CreateAsync();
+
+        var create = UserPayload("text-bool-create", "text-bool-create@login.example.test", "text-bool-create@mail.example.test", "Text Bool");
+        create["active"] = "False";
+        using var createResponse = await host.SendJsonAsync(HttpMethod.Post, $"{ScimBasePath}/Users", create);
+        Assert.AreEqual(HttpStatusCode.Created, createResponse.StatusCode, await createResponse.Content.ReadAsStringAsync());
+        var created = await ReadObjectAsync(createResponse);
+        var userId = RequiredString(created, "id");
+        Assert.AreEqual(false, created["active"]?.GetValue<bool>());
+
+        var pathless = new JsonObject
+        {
+            ["schemas"] = PatchSchemas(),
+            ["Operations"] = new JsonArray(new JsonObject
+            {
+                ["op"] = "replace",
+                ["value"] = new JsonObject { ["active"] = "True" }
+            })
+        };
+        using var pathlessResponse = await host.SendJsonAsync(HttpMethod.Patch, $"{ScimBasePath}/Users/{userId}", pathless);
+        Assert.AreEqual(HttpStatusCode.OK, pathlessResponse.StatusCode, await pathlessResponse.Content.ReadAsStringAsync());
+        Assert.AreEqual(true, (await ReadObjectAsync(pathlessResponse))["active"]?.GetValue<bool>());
+
+        var replace = UserPayload("text-bool-create", "text-bool-create@login.example.test", "text-bool-create@mail.example.test", "Text Bool");
+        replace["active"] = "false";
+        using var replaceResponse = await host.SendJsonAsync(HttpMethod.Put, $"{ScimBasePath}/Users/{userId}", replace);
+        Assert.AreEqual(HttpStatusCode.OK, replaceResponse.StatusCode, await replaceResponse.Content.ReadAsStringAsync());
+        Assert.AreEqual(false, (await ReadObjectAsync(replaceResponse))["active"]?.GetValue<bool>());
+    }
+
+    [TestMethod]
+    [DataRow("\"yes\"")]
+    [DataRow("\"no\"")]
+    [DataRow("\"\"")]
+    [DataRow("\" false \"")]
+    [DataRow("\"0\"")]
+    [DataRow("0")]
+    [DataRow("1")]
+    [DataRow("null")]
+    [DataRow("{\"value\":false}")]
+    [DataRow("[false]")]
+    public async Task ActiveThatIsNotABoolean_IsRefusedWithoutDeactivatingUser(string valueJson)
+    {
+        await using var host = await ScimTestHost.CreateAsync();
+        var user = await host.CreateUserAsync("not-a-boolean");
+
+        using var response = await host.SendJsonAsync(
+            HttpMethod.Patch,
+            $"{ScimBasePath}/Users/{user.Id}",
+            ActivePatch("Replace", JsonNode.Parse(valueJson)));
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, await response.Content.ReadAsStringAsync());
+        var error = await ReadObjectAsync(response);
+        Assert.AreEqual("invalidValue", error["scimType"]?.GetValue<string>());
+        Assert.AreEqual("SCIM active must be a boolean.", error["detail"]?.GetValue<string>());
+        Assert.AreEqual(true, (await host.GetResourceAsync($"{ScimBasePath}/Users/{user.Id}"))["active"]?.GetValue<bool>());
+    }
+
+    // "Requests to add a single-value string attribute" and "Requests to replace multiple
+    // attributes" on Microsoft's SCIM compliance page, in the form Entra sends without the
+    // aadOptscim062020 flag and in the form it sends with it.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EntraAttributeUpdates_ApplyInTheDefaultFormAndTheCompliantForm(bool compliant)
+    {
+        await using var host = await ScimTestHost.CreateAsync();
+        var user = await host.CreateUserAsync($"entra-attributes-{compliant}");
+
+        var add = new JsonObject
+        {
+            ["schemas"] = PatchSchemas(),
+            ["Operations"] = new JsonArray(new JsonObject
+            {
+                ["op"] = compliant ? "add" : "Add",
+                ["path"] = "displayName",
+                ["value"] = "Babs"
+            })
+        };
+        using var addResponse = await host.SendJsonAsync(HttpMethod.Patch, $"{ScimBasePath}/Users/{user.Id}", add);
+        Assert.AreEqual(HttpStatusCode.OK, addResponse.StatusCode, await addResponse.Content.ReadAsStringAsync());
+        Assert.AreEqual("Babs", (await ReadObjectAsync(addResponse))["displayName"]?.GetValue<string>());
+
+        var replace = compliant
+            ? JsonNode.Parse("""
+              {
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": [
+                  { "op": "replace", "path": "emails[type eq \"work\"].value", "value": "TestMhvaes@mail.example.test" },
+                  { "op": "replace", "value": { "displayName": "Bjfe", "name.givenName": "Kkom", "name.familyName": "Unua", "externalId": "Eqpj" } }
+                ]
+              }
+              """)!.AsObject()
+            : JsonNode.Parse("""
+              {
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": [
+                  { "op": "Replace", "path": "displayName", "value": "Bjfe" },
+                  { "op": "Replace", "path": "emails[type eq \"work\"].value", "value": "TestMhvaes@mail.example.test" },
+                  { "op": "Replace", "path": "name.givenName", "value": "Kkom" },
+                  { "op": "Replace", "path": "name.familyName", "value": "Unua" },
+                  { "op": "Replace", "path": "externalId", "value": "Eqpj" }
+                ]
+              }
+              """)!.AsObject();
+        using var replaceResponse = await host.SendJsonAsync(HttpMethod.Patch, $"{ScimBasePath}/Users/{user.Id}", replace);
+        Assert.AreEqual(HttpStatusCode.OK, replaceResponse.StatusCode, await replaceResponse.Content.ReadAsStringAsync());
+
+        var persisted = await host.GetResourceAsync($"{ScimBasePath}/Users/{user.Id}");
+        Assert.AreEqual("Bjfe", persisted["displayName"]?.GetValue<string>());
+        Assert.AreEqual("Kkom", persisted["name"]?["givenName"]?.GetValue<string>());
+        Assert.AreEqual("Unua", persisted["name"]?["familyName"]?.GetValue<string>());
+        Assert.AreEqual("Eqpj", persisted["externalId"]?.GetValue<string>());
+        Assert.AreEqual("TestMhvaes@mail.example.test", persisted["emails"]?[0]?["value"]?.GetValue<string>(), ignoreCase: true);
+    }
+
+    // SqlOS stores a small set of user attributes. A PATCH to any other attribute is refused
+    // whole, in either of Entra's forms, so the directory learns that the value was not kept.
+    [TestMethod]
+    [DataRow("nickName")]
+    [DataRow("urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber")]
+    public async Task PatchToAnAttributeSqlOSDoesNotStore_IsRefusedWithInvalidPath(string path)
+    {
+        await using var host = await ScimTestHost.CreateAsync();
+        var user = await host.CreateUserAsync("unstored-attribute");
+        var patch = new JsonObject
+        {
+            ["schemas"] = PatchSchemas(),
+            ["Operations"] = new JsonArray(new JsonObject
+            {
+                ["op"] = "Add",
+                ["path"] = path,
+                ["value"] = "Babs"
+            })
+        };
+
+        using var response = await host.SendJsonAsync(HttpMethod.Patch, $"{ScimBasePath}/Users/{user.Id}", patch);
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, await response.Content.ReadAsStringAsync());
+        Assert.AreEqual("invalidPath", (await ReadObjectAsync(response))["scimType"]?.GetValue<string>());
+    }
+
+    private static JsonObject ActivePatch(string op, JsonNode? value)
+        => new()
+        {
+            ["schemas"] = PatchSchemas(),
+            ["Operations"] = new JsonArray(new JsonObject
+            {
+                ["op"] = op,
+                ["path"] = "active",
+                ["value"] = value
+            })
+        };
+
     private static JsonObject UserPayload(
         string externalId,
         string userName,
