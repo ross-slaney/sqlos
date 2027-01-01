@@ -14,6 +14,14 @@ OAuth clients use their client ID as the seed key. SCIM connections use the requ
 
 Reconciliation stores a SHA-256 fingerprint of canonical non-secret configuration and the last successful reconciliation time. Secret values are never part of the fingerprint or diagnostics. Re-running an unchanged seed is idempotent. A seed may update only a record with the same `code` owner and stable source key; a dashboard-owned collision fails startup with a clear conflict instead of adopting or overwriting it.
 
+## Organizations and domain claims
+
+`SeedOrganization(slug, ...)` is create-if-missing, not an owned record. Startup creates the organization when no organization has the slug and otherwise leaves it as it is. The organization carries no `code` owner: operators may rename or edit it, and removing the seed changes nothing. The slug is the seed's only identity. If an operator changes the slug, the next startup creates a new organization with the declared slug; if an operator deletes the organization, the next startup fails and says so, because a deleted organization keeps its slug. Organization seeds reconcile before the connection seeds, so a SAML or SCIM seed can name the organization by slug.
+
+A domain listed on the seed starts a DNS TXT ownership claim. Startup never marks a domain verified; it starts a missing claim and checks DNS for a declared claim that is still pending. Startup only adds claims. It does not revoke a claim whose domain left the seed, and a revoked claim whose domain is still declared is replaced by a new pending claim with a new record value. A DNS outage leaves the claim pending and does not stop startup. Claims carry no owner marker because no control plane reconciles them authoritatively; the dashboard, the admin API and `SqlOSOrganizationDomainService` start, check and revoke them through the same service.
+
+A SAML seed may set `ConnectionId`, which fixes the reply URL before the first deploy. It applies only when the connection is created. If the stored connection has a different id, startup fails and names both ids instead of changing a reply URL the identity provider already uses.
+
 ## Operator controls
 
 Removing a seed marks its record as orphaned but does not delete, disable, or clear it. This avoids turning a deployment mistake into an outage. Operators review the `Seed missing` state and explicitly disable or remove the resource when intended.

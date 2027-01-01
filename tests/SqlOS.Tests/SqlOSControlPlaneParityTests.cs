@@ -1185,6 +1185,19 @@ public sealed class SqlOSControlPlaneParityTests
             "data-scim-grant-boundary-warning",
             "data-scim-grant-boundary-event");
         AssertDashboardContract(
+            Section(javascript, "bindForm(\"add-organization-domain-form\"", "document.getElementById(\"revoke-organization-sessions\")"),
+            "`${authApiBasePath}/organizations/${organizationId}/domains`",
+            "`${authApiBasePath}/organizations/${organizationId}/domains/${encodeURIComponent(button.dataset.domainId)}/verify`",
+            "`${authApiBasePath}/organizations/${organizationId}/domains/${encodeURIComponent(button.dataset.domainId)}/revoke`",
+            "domain: form.get(\"domain\")",
+            "result.status === \"active\"",
+            "result.lastError");
+        AssertDashboardContract(
+            Section(javascript, "function renderOrganizationDomainItem(item)", "function renderTabLink("),
+            "item.ownershipRecord", "record.name", "record.value", "record?.type",
+            "item.status", "item.verifiedAt", "item.lastCheckedAt", "item.lastError",
+            "js-verify-organization-domain", "js-revoke-organization-domain");
+        AssertDashboardContract(
             Section(javascript, "async function renderAuthMachineClients()", "async function renderAuthOidc()"),
             "`${authApiBasePath}/machine-clients`",
             "`${authApiBasePath}/machine-clients/${encodeURIComponent(button.dataset.machineRevoke)}/revoke`",

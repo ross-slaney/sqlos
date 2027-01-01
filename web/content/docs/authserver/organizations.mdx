@@ -40,6 +40,61 @@ The Admin API requires an operator session; see [Authenticate operator API calls
 | `slug` | No | URL-friendly identifier, auto-generated if omitted |
 | `primaryDomain` | No | Organization domain metadata (e.g., `acme.com`); it does not enable SSO by itself |
 
+## Declare an organization in code
+
+Use a seed when the organization is part of your deployment, for example the one organization of an internal application. Startup creates the organization when no organization has that slug, before the connection seeds run, so a SAML or SCIM seed can refer to it with `OrganizationSlug`.
+
+```csharp
+options.AuthServer.SeedOrganization("acme", organization =>
+{
+    organization.Name = "Acme Corp";
+    organization.Domains.Add("acme.com");
+});
+```
+
+The seed only creates. An organization that already has the slug is left as it is, so a new name or any other edit an operator makes in the dashboard survives a restart, and removing the seed later changes nothing. The slug must already be a slug: lowercase letters, digits and single hyphens.
+
+The slug is how the seed finds its organization, so treat it as fixed while the seed exists:
+
+- If an operator changes the slug, the next startup finds no organization with the declared slug and creates a new, empty one. Change the slug in the seed and in the dashboard together.
+- If an operator deletes the organization, the next startup stops and says so, because a deleted organization keeps its slug. Remove the seed first, or declare the organization under a new slug.
+
+Each entry in `Domains` starts a domain claim, described next. Writing a domain in code does not make it trusted.
+
+## Verified domains
+
+An organization owns an email domain only after a DNS TXT record proves it. SCIM and SAML just-in-time provisioning create people only at a verified domain, and home realm discovery prefers verified domains. There is no way to mark a real domain verified by hand, from code or from the dashboard. The one exception is for local development: with `SsoPortal.AllowLocalhostDomainVerification` turned on, the domain `localhost` is accepted without a DNS record on every path.
+
+A claim starts as `pending_ownership` with a TXT record to publish:
+
+| Field | Value |
+| --- | --- |
+| Type | `TXT` |
+| Name | `_sqlos-verify.acme.com` |
+| Value | `sqlos-domain-verification=...` |
+
+When SqlOS finds the record, the claim becomes `active`. The value is different for every claim, so read it from SqlOS instead of copying it from another environment. When several environments or applications each claim the same domain in their own database, publish every value at the one record name: a TXT record set can hold several values, and the check passes when one of them is the claim's value. You can start and confirm a claim in four ways, and all of them run the same check:
+
+| Where | Start a claim | Read the TXT record | Check DNS |
+| --- | --- | --- | --- |
+| Code | `SeedOrganization(..., o => o.Domains.Add("acme.com"))` | Startup writes a warning to the log with the record type, name and value for every claim that is still pending. The dashboard and the admin API show it too | Every startup checks each declared claim that is still pending |
+| Dashboard | **Organizations > (organization) > General > Domains > Add domain** | The same panel, with copy buttons | **Check DNS** |
+| Admin API | `POST /sqlos/admin/auth/api/organizations/{organizationId}/domains` with `{"domain": "acme.com"}` | `GET /sqlos/admin/auth/api/organizations/{organizationId}/domains`, field `ownershipRecord` | `POST .../domains/{domainId}/verify` |
+| Service | `SqlOSOrganizationDomainService.StartVerificationAsync` | `ListOrganizationDomainsAsync`, property `OwnershipRecord` | `ConfirmOwnershipAsync` |
+
+The [SSO setup portal](/docs/authserver/saml-sso#verified-organization-domains) lets a customer's own administrator do the same for their organization.
+
+How a domain declared in code behaves:
+
+- The first startup creates the claim and logs the record to publish. The app starts normally while the claim is pending.
+- SqlOS does not poll DNS in the background. After you publish the record, restart the app or choose **Check DNS** in the dashboard.
+- If DNS cannot be reached at startup, the claim stays pending and the app still starts.
+- Code only adds claims. Removing a domain from the seed leaves its claim in place. To take a domain away, revoke the claim in the dashboard or with `POST .../domains/{domainId}/revoke`.
+- If you revoke a claim and the domain is still declared in code, the next startup starts a new claim with a new record value. The old DNS record does not prove the new claim.
+- A domain that another organization has already verified cannot be claimed. Startup stops with a message that names the seed and the domain.
+
+Domain claims carry no code or dashboard owner, because startup never edits or removes one.
+
 ## Primary domain
 
 Setting `primaryDomain` alone does not route anyone to SSO. Home realm discovery routes a domain only when the organization also has a complete, enabled SAML connection and the domain satisfies the connection's enrollment policy. Verified delegated domains are preferred when configured. See [Home Realm Discovery](/docs/authserver/home-realm-discovery) and [SAML SSO](/docs/authserver/saml-sso).

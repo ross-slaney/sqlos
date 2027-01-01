@@ -27,6 +27,12 @@ internal static class DashboardAdminContracts
     public const string MachineClients = "/sqlos/admin/auth/api/machine-clients";
     public static string OrganizationScimConnections(string organizationId)
         => $"/sqlos/admin/auth/api/organizations/{organizationId}/scim-connections";
+    public static string OrganizationDomains(string organizationId)
+        => $"/sqlos/admin/auth/api/organizations/{organizationId}/domains";
+    public static string OrganizationDomainVerify(string organizationId, string domainId)
+        => $"{OrganizationDomains(organizationId)}/{Uri.EscapeDataString(domainId)}/verify";
+    public static string OrganizationDomainRevoke(string organizationId, string domainId)
+        => $"{OrganizationDomains(organizationId)}/{Uri.EscapeDataString(domainId)}/revoke";
     public static string ScimConnection(string connectionId)
         => $"/sqlos/admin/auth/api/scim-connections/{Uri.EscapeDataString(connectionId)}";
     public static string ScimConnectionMappings(string connectionId)
@@ -75,6 +81,7 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
         Settings = scope.ServiceProvider.GetRequiredService<SqlOSSettingsService>();
         Oidc = scope.ServiceProvider.GetRequiredService<SqlOSOidcAuthService>();
         Scim = scope.ServiceProvider.GetRequiredService<SqlOSScimService>();
+        Domains = scope.ServiceProvider.GetRequiredService<SqlOSOrganizationDomainService>();
         Machines = scope.ServiceProvider.GetRequiredService<SqlOSMachineClientAdminService>();
         ClientCredentials = scope.ServiceProvider.GetRequiredService<SqlOSClientCredentialsService>();
         Crypto = scope.ServiceProvider.GetRequiredService<SqlOSCryptoService>();
@@ -95,6 +102,7 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
     public SqlOSSettingsService Settings { get; }
     public SqlOSOidcAuthService Oidc { get; }
     public SqlOSScimService Scim { get; }
+    public SqlOSOrganizationDomainService Domains { get; }
     public SqlOSMachineClientAdminService Machines { get; }
     public SqlOSClientCredentialsService ClientCredentials { get; }
     public SqlOSCryptoService Crypto { get; }
@@ -152,6 +160,8 @@ internal sealed class ControlPlaneParityHarness : IAsyncDisposable
         await Settings.EnsureDefaultAuthPageSettingsAsync();
         await Settings.UpsertSeededAuthPageSettingsAsync();
         await Settings.UpsertSeededAuthEmailSettingsAsync();
+        await Admin.UpsertSeededOrganizationsAsync();
+        await Domains.ReconcileSeededDomainsAsync();
         await Admin.UpsertSeededClientsAsync();
         await Admin.UpsertSeededScopeDisplayNamesAsync();
         await Machines.UpsertSeededMachineClientsAsync();

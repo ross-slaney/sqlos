@@ -285,6 +285,11 @@ public sealed class SqlOSDnsOverHttpsDomainVerifier : ISqlOSDomainDnsVerifier
             {
                 continue;
             }
+            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The resolver did not answer in time. Nothing was proven.
+                continue;
+            }
         }
 
         return false;

@@ -306,9 +306,37 @@ public sealed class SqlOSScimConnectionSeedOptions
 }
 
 /// <summary>Declarative upstream SAML connection reconciled by a stable source key.</summary>
+/// <summary>
+/// An organization declared in code. Startup creates it when no organization has its slug yet
+/// and leaves an existing organization as it is.
+/// </summary>
+public sealed class SqlOSOrganizationSeedOptions
+{
+    /// <summary>The organization's slug. Connection seeds refer to it with <c>OrganizationSlug</c>.</summary>
+    public string Slug { get; set; } = string.Empty;
+
+    /// <summary>The display name used when the organization is created. Defaults to the slug.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>
+    /// Email domains the organization claims. For each one SqlOS starts a DNS TXT ownership
+    /// claim and confirms it once the record exists. Declaring a domain here never marks it
+    /// verified: only the DNS record does.
+    /// </summary>
+    public List<string> Domains { get; } = [];
+}
+
 public sealed class SqlOSSamlConnectionSeedOptions
 {
     public string Key { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Optional id for the connection. Set it to know the reply URL
+    /// (<c>{issuer}/saml/acs/{ConnectionId}</c>) before the first deploy. It is used when the
+    /// connection is created; a connection that already exists keeps its id, and startup fails
+    /// when the two differ.
+    /// </summary>
+    public string? ConnectionId { get; set; }
     public string? OrganizationId { get; set; }
     public string? OrganizationSlug { get; set; }
     public string DisplayName { get; set; } = string.Empty;

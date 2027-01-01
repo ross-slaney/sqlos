@@ -25,6 +25,7 @@ public sealed class SqlOSBootstrapper
     private readonly SqlOSFgaHierarchyValidator? _fgaHierarchyValidator;
     private readonly SqlOSFgaSeedService? _fgaSeedService;
     private readonly ISqlOSFgaDbContext? _fgaContext;
+    private readonly SqlOSOrganizationDomainService? _organizationDomains;
     private readonly ILogger<SqlOSBootstrapper> _logger;
 
     public SqlOSBootstrapper(
@@ -72,7 +73,8 @@ public sealed class SqlOSBootstrapper
         SqlOSFgaFunctionInitializer? fgaFunctionInitializer = null,
         SqlOSFgaHierarchyValidator? fgaHierarchyValidator = null,
         SqlOSFgaSeedService? fgaSeedService = null,
-        ISqlOSFgaDbContext? fgaContext = null)
+        ISqlOSFgaDbContext? fgaContext = null,
+        SqlOSOrganizationDomainService? organizationDomains = null)
     {
         _options = options.Value;
         _authSchemaInitializer = authSchemaInitializer;
@@ -86,6 +88,7 @@ public sealed class SqlOSBootstrapper
         _fgaHierarchyValidator = fgaHierarchyValidator;
         _fgaSeedService = fgaSeedService;
         _fgaContext = fgaContext;
+        _organizationDomains = organizationDomains;
         _logger = logger;
     }
 
@@ -132,6 +135,13 @@ public sealed class SqlOSBootstrapper
             {
                 await _fgaSeedService.SeedAuthorizationDataAsync(_options.Fga.StartupSeedData, cancellationToken);
             }
+        }
+
+        // Organizations come first: the connection seeds below refer to them by slug.
+        await _adminService.UpsertSeededOrganizationsAsync(cancellationToken);
+        if (_organizationDomains != null)
+        {
+            await _organizationDomains.ReconcileSeededDomainsAsync(cancellationToken);
         }
 
         await _adminService.UpsertSeededClientsAsync(cancellationToken);

@@ -77,6 +77,7 @@ public class SqlOSAuthServerOptions
     public SqlOSApplicationOptions? Application { get; private set; }
     public List<SqlOSClientSeedOptions> ClientSeeds { get; } = [];
     public List<SqlOSOidcConnectionSeedOptions> OidcConnectionSeeds { get; } = [];
+    public List<SqlOSOrganizationSeedOptions> OrganizationSeeds { get; } = [];
     public List<SqlOSSamlConnectionSeedOptions> SamlConnectionSeeds { get; } = [];
     public List<SqlOSScimConnectionSeedOptions> ScimConnectionSeeds { get; } = [];
     public List<SqlOSScopeDisplaySeedOptions> ScopeDisplaySeeds { get; } = [];
@@ -200,6 +201,25 @@ public class SqlOSAuthServerOptions
         configure(seed);
         EnableScim = true;
         ScimConnectionSeeds.Add(seed);
+        return this;
+    }
+
+    /// <summary>
+    /// Declare an organization in code. Startup creates it when no organization has this slug,
+    /// before the connection seeds run, so they can refer to it with <c>OrganizationSlug</c>.
+    /// Each declared domain starts a DNS TXT ownership claim that SqlOS confirms once the
+    /// record exists.
+    /// </summary>
+    public SqlOSAuthServerOptions SeedOrganization(string slug, Action<SqlOSOrganizationSeedOptions>? configure = null)
+    {
+        if (string.IsNullOrWhiteSpace(slug))
+        {
+            throw new InvalidOperationException("Seeded organizations require a slug.");
+        }
+
+        var seed = new SqlOSOrganizationSeedOptions { Slug = slug.Trim() };
+        configure?.Invoke(seed);
+        OrganizationSeeds.Add(seed);
         return this;
     }
 

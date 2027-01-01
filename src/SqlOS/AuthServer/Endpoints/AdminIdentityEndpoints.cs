@@ -28,6 +28,73 @@ public static partial class EndpointRouteBuilderExtensions
 {
     private static void MapAdminIdentityEndpoints(RouteGroupBuilder api)
     {
+        // Domain claims. These routes call the same SqlOSOrganizationDomainService that the
+        // SSO setup portal and the SeedOrganization domains use, so every control plane proves
+        // ownership the same way: through the DNS TXT record.
+        api.MapGet("/organizations/{organizationId}/domains", async (HttpContext context, string organizationId, SqlOSOrganizationDomainService domains, IOptions<SqlOSAuthServerOptions> options, IHostEnvironment environment, CancellationToken cancellationToken) =>
+        {
+            if (!await IsAdminAuthorizedAsync(context, options.Value, environment))
+            {
+                return Results.NotFound();
+            }
+            try
+            {
+                return Results.Ok(new { data = await domains.ListOrganizationDomainsAsync(organizationId, cancellationToken) });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+        });
+
+        api.MapPost("/organizations/{organizationId}/domains", async (HttpContext context, string organizationId, SqlOSSsoPortalDomainRequest request, SqlOSOrganizationDomainService domains, IOptions<SqlOSAuthServerOptions> options, IHostEnvironment environment, CancellationToken cancellationToken) =>
+        {
+            if (!await IsAdminAuthorizedAsync(context, options.Value, environment))
+            {
+                return Results.NotFound();
+            }
+            try
+            {
+                return Results.Ok(await domains.StartVerificationAsync(organizationId, request, context, cancellationToken: cancellationToken));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+        });
+
+        api.MapPost("/organizations/{organizationId}/domains/{domainId}/verify", async (HttpContext context, string organizationId, string domainId, SqlOSOrganizationDomainService domains, IOptions<SqlOSAuthServerOptions> options, IHostEnvironment environment, CancellationToken cancellationToken) =>
+        {
+            if (!await IsAdminAuthorizedAsync(context, options.Value, environment))
+            {
+                return Results.NotFound();
+            }
+            try
+            {
+                return Results.Ok(await domains.ConfirmOwnershipAsync(organizationId, domainId, context, cancellationToken));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+        });
+
+        api.MapPost("/organizations/{organizationId}/domains/{domainId}/revoke", async (HttpContext context, string organizationId, string domainId, SqlOSOrganizationDomainService domains, IOptions<SqlOSAuthServerOptions> options, IHostEnvironment environment, CancellationToken cancellationToken) =>
+        {
+            if (!await IsAdminAuthorizedAsync(context, options.Value, environment))
+            {
+                return Results.NotFound();
+            }
+            try
+            {
+                return Results.Ok(await domains.RevokeAsync(organizationId, domainId, context, cancellationToken));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+        });
+
         api.MapPost("/users/{userId}/delete", async (string userId, JsonObject request, HttpContext context, SqlOSIdentityDeletionService deletion, IOptions<SqlOSAuthServerOptions> options, IHostEnvironment environment, CancellationToken ct) =>
         {
             if (!await IsAdminAuthorizedAsync(context, options.Value, environment)) return Results.NotFound();

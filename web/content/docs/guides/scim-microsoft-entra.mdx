@@ -18,6 +18,7 @@ order: 1
   - A Microsoft Entra tenant that includes application provisioning
   - Permission to create and configure an enterprise application
   - An existing SqlOS organization and dashboard admin access
+  - The organization's email domain [verified in SqlOS](/docs/authserver/organizations#verified-domains); SqlOS creates people only at a verified domain
   - A public HTTPS SqlOS origin; use [Aspire Dev Tunnels](/docs/guides/scim-directory-sync#local-entra-or-okta-testing-with-aspire-dev-tunnels) for a temporary local test
 </Callout>
 
@@ -35,6 +36,8 @@ First complete steps 1 and 2 of the [SCIM directory sync guide](/docs/guides/sci
 2. Open `/sqlos/admin/auth/`, select the target organization, and open **SCIM**.
 3. Create one enabled connection.
 4. Copy the **Base URL** and the one-time bearer token before leaving the result.
+
+To keep this setup in source control instead, declare the organization, its domain and the connection in code as shown in [code-seeded setup](/docs/guides/scim-directory-sync#advanced-code-seeded-setup). The Tenant URL is the same either way, and the token is the secret you supply.
 
 The values should look like this:
 
