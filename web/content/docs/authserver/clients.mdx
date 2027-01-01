@@ -246,6 +246,39 @@ from `BuildUiUrl`. The former carries organization selection; the latter carries
 an MFA step-up into the headless request view. The official examples include
 both automatically.
 
+### Direct sign-in follows Require SSO
+
+The direct sign-in APIs have no page that could send a person to an identity
+provider. So they refuse an email address that
+[home realm discovery](/docs/authserver/home-realm-discovery) routes to SSO.
+This is the same rule the hosted pages and the headless API apply before they
+redirect. It covers an existing member of an organization that turned on
+**Require SSO for existing members**, and a new person at the domain of an
+organization that allows JIT provisioning.
+
+The response is `400` with `{ "error": "sso_required", "message": "..." }`,
+and the service methods throw `SqlOSPublicAuthException` with the same error.
+The refusal comes after the first-party check and before SqlOS checks a
+password, sends a code or link, creates a challenge or an account, or mints a
+session. It applies to:
+
+- `POST /sqlos/auth/password/login` and `POST /sqlos/auth/signup`
+- `POST /sqlos/auth/email-otp/start` and `POST /sqlos/auth/magic-link/start`
+- the email-code signup and invitation signup methods of `SqlOSAuthService`
+- the completing calls: `/email-otp/verify`, `/magic-link/complete`,
+  `/select-organization`, and the `/mfa/challenge/*` completions
+
+The completing calls check again. A code, link, or pending step issued before
+the organization turned the policy on is refused when it is used, and a
+refused code or link is left unused. SqlOS records one
+`oauth.direct_login.sso_required` audit event with the organization, the
+`connection_id`, and the request route.
+
+When your app gets `sso_required`, send the person through `/authorize` (the
+hosted pages or the headless API), which redirects them to their identity
+provider. Phone codes and social sign-in carry no email address for discovery
+to look up, so this rule does not apply to them on any path.
+
 ## Portable clients with CIMD
 
 Use `CIMD` when a public client uses a stable HTTPS `client_id` that points to its own metadata document.

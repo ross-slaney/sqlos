@@ -114,7 +114,9 @@ internal sealed record SqlOSMfaChallengePayload(
     bool EnrollmentRequired = false,
     IReadOnlyList<string>? PermittedEnrollmentFactors = null,
     int FailedAttempts = 0,
-    bool CredentialSignIn = false);
+    bool CredentialSignIn = false,
+    // The address a direct sign-in used, so the challenge is refused if that address must now use SSO.
+    string? SignInEmail = null);
 
 internal sealed record SqlOSAuthorizationMfaChallengeState(
     bool EnrollmentRequired,

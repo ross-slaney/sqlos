@@ -46,6 +46,7 @@ public sealed class SqlOSAuthService
     private readonly SqlOSDeliveryAdmissionService _deliveryAdmission;
     private readonly ISqlOSTransactionalEmailService? _transactionalEmailService;
     private readonly ISqlOSAuthEmailSender? _authEmailSender;
+    private readonly SqlOSHomeRealmDiscoveryService _discoveryService;
 
     public SqlOSAuthService(
         ISqlOSAuthServerDbContext context,
@@ -63,7 +64,8 @@ public sealed class SqlOSAuthService
         SqlOSTotpMfaService? totpMfaService = null,
         SqlOSMagicLinkService? magicLinkService = null,
         SqlOSMfaAttemptAdmissionService? mfaAttemptAdmissionService = null,
-        SqlOSDeliveryAdmissionService? deliveryAdmissionService = null)
+        SqlOSDeliveryAdmissionService? deliveryAdmissionService = null,
+        SqlOSHomeRealmDiscoveryService? discoveryService = null)
     {
         _context = context;
         _options = options.Value;
@@ -84,6 +86,7 @@ public sealed class SqlOSAuthService
         _authEmailSender = authEmailSender;
         _mfaPolicyService = mfaPolicyService ?? new SqlOSMfaPolicyService(context, settingsService, options);
         _totpMfaService = totpMfaService;
+        _discoveryService = discoveryService ?? new SqlOSHomeRealmDiscoveryService(context);
     }
 
     public async Task<SqlOSLoginResult> SignUpAsync(SqlOSSignupRequest request, HttpContext httpContext, CancellationToken cancellationToken = default)
@@ -102,6 +105,7 @@ public sealed class SqlOSAuthService
         SqlOSSignupJoinPolicy.RejectUnauthorizedOrganizationJoin(request.OrganizationId);
         var client = await _adminService.RequireClientAsync(request.ClientId, null, cancellationToken);
         await SqlOSDirectLoginPolicy.EnsureFirstPartyAsync(_adminService, client, httpContext, userId: null, cancellationToken);
+        await EnsureSsoNotRequiredAsync(client.Id, input.Email, userId: null, httpContext, cancellationToken);
 
         if (await SqlOSSignupOrchestration.EmailHasAccountAsync(_context, input.Email, cancellationToken))
         {
@@ -138,7 +142,8 @@ public sealed class SqlOSAuthService
                     organizationId,
                     "password",
                     httpContext,
-                    ct);
+                    ct,
+                    signInEmail: input.Email);
             }, cancellationToken);
         }
         catch (Exception ex)
@@ -176,6 +181,8 @@ public sealed class SqlOSAuthService
         var client = await _adminService.RequireClientAsync(request.ClientId, null, cancellationToken);
         // Refuse a third-party client before the password is checked: its UI must not collect credentials.
         await SqlOSDirectLoginPolicy.EnsureFirstPartyAsync(_adminService, client, httpContext, userId: null, cancellationToken);
+        // Refuse an address that must use SSO before the password is checked or an attempt is counted.
+        await EnsureSsoNotRequiredAsync(client.Id, request.Email, userId: null, httpContext, cancellationToken);
         var normalizedEmail = SqlOSAdminService.NormalizeEmail(request.Email);
         var attempt = _passwordLoginAbuseService.CreateAttempt(
             normalizedEmail,
@@ -218,7 +225,7 @@ public sealed class SqlOSAuthService
         var storedCredential = await _context.Set<SqlOSCredential>().FirstAsync(x => x.Id == credential.Id, cancellationToken);
         storedCredential.LastUsedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(cancellationToken);
-        return await FinalizeClientLoginAsync(user, client, request.OrganizationId, "password", httpContext, cancellationToken);
+        return await FinalizeClientLoginAsync(user, client, request.OrganizationId, "password", httpContext, cancellationToken, signInEmail: request.Email);
     }
 
     public async Task<SqlOSEmailOtpStartResult> RequestEmailOtpAsync(
@@ -318,6 +325,13 @@ public sealed class SqlOSAuthService
         var client = await _adminService.RequireClientAsync(request.ClientId, null, cancellationToken);
         await SqlOSDirectLoginPolicy.EnsureFirstPartyAsync(_adminService, client, httpContext, userId: null, cancellationToken);
 
+        // The invitation names the address. Refuse one that must use SSO before the transaction too.
+        var invitation = await RequireInvitationService().ResolveEmailInvitationAsync(
+            request.InvitationToken,
+            httpContext,
+            cancellationToken);
+        await EnsureSsoNotRequiredAsync(client.Id, invitation.Email, userId: null, httpContext, cancellationToken);
+
         IDbContextTransaction? transaction = null;
         SqlOSPasswordAuthenticationResult? signup = null;
 
@@ -327,11 +341,6 @@ public sealed class SqlOSAuthService
             {
                 transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
             }
-
-            var invitation = await RequireInvitationService().ResolveEmailInvitationAsync(
-                request.InvitationToken,
-                httpContext,
-                cancellationToken);
 
             signup = await CreateInvitationSignupUserAsync(
                 request.DisplayName,
@@ -372,7 +381,8 @@ public sealed class SqlOSAuthService
                 acceptance.OrganizationId,
                 signup.AuthenticationMethod,
                 httpContext,
-                cancellationToken);
+                cancellationToken,
+                signInEmail: invitation.Email);
             var organizations = await _adminService.GetUserOrganizationsAsync(signup.User.Id, cancellationToken);
 
             if (transaction != null)
@@ -406,11 +416,12 @@ public sealed class SqlOSAuthService
         HttpContext httpContext,
         CancellationToken cancellationToken = default)
     {
-        // The challenge already names its client. Refuse a third-party client before verification
-        // spends the code or claims the address: that claim revokes credentials, sessions, and
-        // grants that were attached before the mailbox was proved. FinalizeClientLoginAsync
-        // repeats the same gate before it mints a session.
-        await EnsureEmailOtpVerifyClientIsFirstPartyAsync(request, httpContext, cancellationToken);
+        // The challenge already names its client and its address. Refuse a third-party client, or
+        // an address that must use SSO, before verification spends the code or claims the address:
+        // that claim revokes credentials, sessions, and grants that were attached before the
+        // mailbox was proved. FinalizeClientLoginAsync repeats the client gate before it mints a
+        // session.
+        await EnsureEmailOtpVerifyMayCompleteAsync(request, httpContext, cancellationToken);
 
         var verification = await _emailOtpService.VerifyAsync(request, cancellationToken);
         if (verification.Challenge.ClientApplicationId == null)
@@ -427,7 +438,8 @@ public sealed class SqlOSAuthService
             verification.Challenge.RequestedOrganizationId,
             verification.AuthenticationMethod,
             httpContext,
-            cancellationToken);
+            cancellationToken,
+            signInEmail: verification.Challenge.Email);
     }
 
     public async Task<SqlOSLoginResult> CompleteMagicLinkAsync(
@@ -435,6 +447,17 @@ public sealed class SqlOSAuthService
         HttpContext httpContext,
         CancellationToken cancellationToken = default)
     {
+        // A direct sign-in link names its address. Refuse one that must use SSO before the link is
+        // spent, so a link sent before the organization required SSO does not sign anyone in.
+        var pendingLink = string.IsNullOrWhiteSpace(request.Token)
+            ? null
+            : await _cryptoService.FindTemporaryTokenAsync(SqlOSMagicLinkService.TokenPurpose, request.Token.Trim(), cancellationToken);
+        if (pendingLink != null
+            && _cryptoService.DeserializePayload<SqlOSMagicLinkService.MagicLinkPayload>(pendingLink) is { AuthorizationRequestId: null } pendingPayload)
+        {
+            await EnsureSsoNotRequiredAsync(pendingLink.ClientApplicationId, pendingPayload.Email, pendingLink.UserId, httpContext, cancellationToken);
+        }
+
         var verification = await RequireMagicLinkService().CompleteAsync(
             request,
             expectedAuthorizationRequestId: null,
@@ -454,7 +477,8 @@ public sealed class SqlOSAuthService
             verification.Payload.RequestedOrganizationId,
             verification.AuthenticationMethod,
             httpContext,
-            cancellationToken);
+            cancellationToken,
+            signInEmail: verification.Payload.Email);
     }
 
     public async Task<SqlOSLoginResult> VerifyPhoneOtpAsync(
@@ -579,10 +603,18 @@ public sealed class SqlOSAuthService
     {
         // Only a signup token issued before the direct-login gate can name a third-party client.
         // Refuse it before the signup transaction so its audit event is not rolled back.
-        await EnsureArtifactClientIsFirstPartyAsync(
-            await FindSignupTokenAsync("email_otp_signup", request.SignupToken, cancellationToken),
-            httpContext,
-            cancellationToken);
+        var signupToken = await FindSignupTokenAsync("email_otp_signup", request.SignupToken, cancellationToken);
+        await EnsureArtifactClientIsFirstPartyAsync(signupToken, httpContext, cancellationToken);
+        // The signup token names its address. Refuse one that must use SSO before the code is checked.
+        if (signupToken != null)
+        {
+            await EnsureSsoNotRequiredAsync(
+                signupToken.ClientApplicationId,
+                _cryptoService.DeserializePayload<SignupTokenEmailPayload>(signupToken)?.Email,
+                userId: null,
+                httpContext,
+                cancellationToken);
+        }
 
         IDbContextTransaction? transaction = null;
         SqlOSPasswordAuthenticationResult? signup = null;
@@ -614,7 +646,8 @@ public sealed class SqlOSAuthService
                     signIn.Challenge.RequestedOrganizationId,
                     signIn.AuthenticationMethod,
                     httpContext,
-                    cancellationToken);
+                    cancellationToken,
+                    signInEmail: signIn.Challenge.Email);
             }
 
             verification = outcome.Signup!;
@@ -686,7 +719,8 @@ public sealed class SqlOSAuthService
                 selectedOrganizationId,
                 signup.AuthenticationMethod,
                 httpContext,
-                cancellationToken);
+                cancellationToken,
+                signInEmail: verification.Email);
 
             if (transaction != null)
             {
@@ -771,8 +805,11 @@ public sealed class SqlOSAuthService
         var client = await _context.Set<SqlOSClientApplication>().FirstAsync(x => x.Id == token.ClientApplicationId, cancellationToken);
         var payload = _cryptoService.DeserializePayload<PendingAuthPayload>(token);
         var authMethod = payload?.AuthenticationMethod ?? "password";
+        // The pending step remembers the address the person signed in with. Refuse it here if the
+        // organization began to require SSO after that step was issued.
+        await EnsureSsoNotRequiredAsync(client.Id, payload?.SignInEmail, user.Id, httpContext, cancellationToken);
         var organizations = await _adminService.GetUserOrganizationsAsync(user.Id, cancellationToken);
-        var result = await FinalizeClientLoginAsync(user, client, request.OrganizationId, authMethod, httpContext, cancellationToken);
+        var result = await FinalizeClientLoginAsync(user, client, request.OrganizationId, authMethod, httpContext, cancellationToken, payload?.SignInEmail);
         await _adminService.RecordAuditAsync(
             "user.login.organization-selected",
             "user",
@@ -1913,7 +1950,7 @@ public sealed class SqlOSAuthService
         CancellationToken cancellationToken)
     {
         var token = await RequireTotpMfaService().GetPendingMfaTokenAsync(mfaToken, cancellationToken);
-        await EnsureClientFlowChallengeIsFirstPartyAsync(token, httpContext, cancellationToken);
+        await EnsureClientFlowChallengeMayCompleteAsync(token, httpContext, cancellationToken);
         try
         {
             var payload = await ValidateEnrollmentChallengeAsync(
@@ -1945,7 +1982,7 @@ public sealed class SqlOSAuthService
         }
 
         // Outside the enrollment transaction, so a refused client's audit event is not rolled back.
-        await EnsureClientFlowChallengeIsFirstPartyAsync(
+        await EnsureClientFlowChallengeMayCompleteAsync(
             await _cryptoService.FindTemporaryTokenAsync(MfaChallengePurpose, request.MfaToken, cancellationToken),
             httpContext,
             cancellationToken);
@@ -2118,7 +2155,7 @@ public sealed class SqlOSAuthService
             throw new InvalidOperationException("MFA enrollment must be completed with its challenge-bound enrollment proof.");
         }
 
-        await EnsureClientFlowChallengeIsFirstPartyAsync(token, httpContext, cancellationToken);
+        await EnsureClientFlowChallengeMayCompleteAsync(token, httpContext, cancellationToken);
         var factorMethod = await VerifyMfaChallengeFactorAsync(token, request.Code, httpContext, cancellationToken);
         token.ConsumedAt = DateTime.UtcNow;
         return await CompleteConsumedMfaChallengeAsync(token, factorMethod, httpContext, cancellationToken);
@@ -2177,7 +2214,8 @@ public sealed class SqlOSAuthService
         string? authorizationRequestId = null,
         string? resource = null,
         CancellationToken cancellationToken = default,
-        bool credentialSignIn = false)
+        bool credentialSignIn = false,
+        string? signInEmail = null)
     {
         if (await _mfaAttemptAdmissionService.IsUserCapacityExhaustedAsync(user.Id, cancellationToken))
         {
@@ -2204,7 +2242,8 @@ public sealed class SqlOSAuthService
                 resource,
                 enrollmentRequired,
                 permittedEnrollmentFactors,
-                CredentialSignIn: credentialSignIn),
+                CredentialSignIn: credentialSignIn,
+                SignInEmail: signInEmail),
             _options.Mfa.Totp.ChallengeTokenLifetime,
             cancellationToken);
     }
@@ -2321,31 +2360,51 @@ public sealed class SqlOSAuthService
     /// <summary>
     /// A client-flow MFA challenge finishes as direct login, so it is first-party only. A third-party
     /// client can hold one only if it was issued before the direct-login gate; refuse it before the
-    /// factor is checked or any enrollment state is written. Authorization-flow challenges pass.
+    /// factor is checked or any enrollment state is written. The challenge also remembers the
+    /// address the person signed in with, and is refused if that address must now use SSO.
+    /// Authorization-flow challenges pass.
     /// </summary>
-    private async Task EnsureClientFlowChallengeIsFirstPartyAsync(
+    private async Task EnsureClientFlowChallengeMayCompleteAsync(
         SqlOSTemporaryToken? token,
         HttpContext? httpContext,
         CancellationToken cancellationToken)
     {
         if (token != null
-            && string.Equals(
-                _cryptoService.DeserializePayload<SqlOSMfaChallengePayload>(token)?.Flow,
-                "client",
-                StringComparison.Ordinal))
+            && _cryptoService.DeserializePayload<SqlOSMfaChallengePayload>(token) is { Flow: "client" } payload)
         {
             await EnsureArtifactClientIsFirstPartyAsync(token, httpContext, cancellationToken);
+            await EnsureSsoNotRequiredAsync(token.ClientApplicationId, payload.SignInEmail, token.UserId, httpContext, cancellationToken);
         }
     }
 
     /// <summary>
-    /// Refuses a third-party client named by an active email-code challenge before
+    /// Refuses an email address that home realm discovery routes to SSO. This is the rule the
+    /// hosted pages and the headless API apply before they redirect to the identity provider.
+    /// </summary>
+    private Task EnsureSsoNotRequiredAsync(
+        string? clientApplicationId,
+        string? email,
+        string? userId,
+        HttpContext? httpContext,
+        CancellationToken cancellationToken)
+        => SqlOSDirectLoginPolicy.EnsureSsoNotRequiredAsync(
+            _discoveryService,
+            _adminService,
+            clientApplicationId,
+            email,
+            httpContext,
+            userId,
+            cancellationToken);
+
+    /// <summary>
+    /// Refuses a third-party client named by an active email-code challenge, or a challenge whose
+    /// address must use SSO, before
     /// <see cref="SqlOSEmailOtpService.VerifyAsync"/> spends the code or claims the address.
     /// An inactive challenge is left to verification, which answers with the generic invalid-code
     /// error and writes nothing. The lookup is untracked so verification's attempt counter is not
     /// overwritten by a stale tracked value.
     /// </summary>
-    private async Task EnsureEmailOtpVerifyClientIsFirstPartyAsync(
+    private async Task EnsureEmailOtpVerifyMayCompleteAsync(
         SqlOSEmailOtpVerifyRequest request,
         HttpContext httpContext,
         CancellationToken cancellationToken)
@@ -2364,7 +2423,7 @@ public sealed class SqlOSAuthService
                 && x.InvalidatedAt == null
                 && x.ExpiresAt > now
                 && x.AttemptCount < x.MaxAttempts)
-            .Select(x => new { x.ClientApplicationId, x.UserId })
+            .Select(x => new { x.ClientApplicationId, x.UserId, x.Email })
             .FirstOrDefaultAsync(cancellationToken);
         if (binding?.ClientApplicationId == null)
         {
@@ -2384,6 +2443,7 @@ public sealed class SqlOSAuthService
             httpContext,
             binding.UserId,
             cancellationToken);
+        await EnsureSsoNotRequiredAsync(client.Id, binding.Email, binding.UserId, httpContext, cancellationToken);
     }
 
     /// <summary>
@@ -3247,6 +3307,7 @@ public sealed class SqlOSAuthService
         string? organizationId,
         string authenticationMethod,
         IReadOnlyList<SqlOSOrganizationOption> organizations,
+        string? signInEmail,
         CancellationToken cancellationToken)
     {
         var evaluation = await _mfaPolicyService.EvaluateAsync(user.Id, organizationId, authenticationMethod, cancellationToken);
@@ -3266,7 +3327,8 @@ public sealed class SqlOSAuthService
                 ? evaluation.AvailableFactors.Where(static factor =>
                     string.Equals(factor, SqlOSMfaFactorTypes.Totp, StringComparison.OrdinalIgnoreCase)).ToArray()
                 : Array.Empty<string>(),
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            signInEmail: signInEmail);
 
         return new SqlOSLoginResult(
             false,
@@ -3285,7 +3347,8 @@ public sealed class SqlOSAuthService
         string? requestedOrganizationId,
         string authenticationMethod,
         HttpContext httpContext,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? signInEmail = null)
     {
         // Every direct-login completion converges here. It returns tokens to the caller with no
         // consent screen, so it is first-party only; checked before any MFA challenge, organization
@@ -3306,6 +3369,7 @@ public sealed class SqlOSAuthService
                 requestedOrganizationId,
                 authenticationMethod,
                 organizations,
+                signInEmail,
                 cancellationToken);
             if (mfaResult != null)
             {
@@ -3331,7 +3395,7 @@ public sealed class SqlOSAuthService
                 user.Id,
                 client.Id,
                 null,
-                new PendingAuthPayload(client.ClientId, authenticationMethod),
+                new PendingAuthPayload(client.ClientId, authenticationMethod, signInEmail),
                 cancellationToken: cancellationToken);
 
             return new SqlOSLoginResult(true, pendingAuthToken, organizations, null);
@@ -3344,6 +3408,7 @@ public sealed class SqlOSAuthService
             organizationId,
             authenticationMethod,
             organizations,
+            signInEmail,
             cancellationToken);
         if (directMfaResult != null)
         {
@@ -3462,7 +3527,10 @@ public sealed class SqlOSAuthService
         }
     }
 
-    private sealed record PendingAuthPayload(string ClientId, string AuthenticationMethod);
+    // SignInEmail is the address the person signed in with, when the step knew one. It defaults so
+    // a pending token issued before it existed still deserializes.
+    private sealed record PendingAuthPayload(string ClientId, string AuthenticationMethod, string? SignInEmail = null);
+    private sealed record SignupTokenEmailPayload(string? Email);
     private sealed record AuthCodePayload(string ClientId, string RedirectUri, string AuthenticationMethod);
     // IdToken defaults so replacement payloads cached before OP mode deserialize cleanly.
     private sealed record RefreshTokenReplacementPayload(string AccessToken, string RefreshToken, string? IdToken = null);

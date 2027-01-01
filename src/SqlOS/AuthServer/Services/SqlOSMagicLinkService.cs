@@ -27,6 +27,7 @@ public sealed class SqlOSMagicLinkService
     private readonly ISqlOSTransactionalEmailService? _transactionalEmailService;
     private readonly SqlOSAuthServerOptions _authOptions;
     private readonly SqlOSMagicLinkOptions _options;
+    private readonly SqlOSHomeRealmDiscoveryService _discoveryService;
 
     public SqlOSMagicLinkService(
         ISqlOSAuthServerDbContext context,
@@ -35,7 +36,8 @@ public sealed class SqlOSMagicLinkService
         SqlOSSettingsService settingsService,
         ISqlOSAuthEmailSender emailSender,
         IOptions<SqlOSAuthServerOptions> options,
-        ISqlOSTransactionalEmailService? transactionalEmailService = null)
+        ISqlOSTransactionalEmailService? transactionalEmailService = null,
+        SqlOSHomeRealmDiscoveryService? discoveryService = null)
     {
         _context = context;
         _adminService = adminService;
@@ -45,6 +47,7 @@ public sealed class SqlOSMagicLinkService
         _transactionalEmailService = transactionalEmailService;
         _authOptions = options.Value;
         _options = options.Value.MagicLink;
+        _discoveryService = discoveryService ?? new SqlOSHomeRealmDiscoveryService(context);
     }
 
     public bool IsRuntimeConfigured => _options.BuildMessage == null || _emailSender.IsConfigured;
@@ -81,6 +84,7 @@ public sealed class SqlOSMagicLinkService
 
         var client = await _adminService.RequireClientAsync(request.ClientId, null, cancellationToken);
         await SqlOSDirectLoginPolicy.EnsureFirstPartyAsync(_adminService, client, httpContext, userId: null, cancellationToken);
+        await SqlOSDirectLoginPolicy.EnsureSsoNotRequiredAsync(_discoveryService, _adminService, client.Id, request.Email, httpContext, userId: null, cancellationToken);
         return await CreateLinkAsync(
             request.Email,
             authorizationRequestId: null,

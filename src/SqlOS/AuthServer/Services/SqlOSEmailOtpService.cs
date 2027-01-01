@@ -27,6 +27,7 @@ public sealed class SqlOSEmailOtpService
     private readonly ISqlOSAuthEmailSender _emailSender;
     private readonly ISqlOSTransactionalEmailService? _transactionalEmailService;
     private readonly SqlOSEmailOtpOptions _options;
+    private readonly SqlOSHomeRealmDiscoveryService _discoveryService;
 
     public SqlOSEmailOtpService(
         ISqlOSAuthServerDbContext context,
@@ -35,7 +36,8 @@ public sealed class SqlOSEmailOtpService
         SqlOSSettingsService settingsService,
         ISqlOSAuthEmailSender emailSender,
         IOptions<SqlOSAuthServerOptions> options,
-        ISqlOSTransactionalEmailService? transactionalEmailService = null)
+        ISqlOSTransactionalEmailService? transactionalEmailService = null,
+        SqlOSHomeRealmDiscoveryService? discoveryService = null)
     {
         _context = context;
         _adminService = adminService;
@@ -44,6 +46,7 @@ public sealed class SqlOSEmailOtpService
         _emailSender = emailSender;
         _transactionalEmailService = transactionalEmailService;
         _options = options.Value.EmailOtp;
+        _discoveryService = discoveryService ?? new SqlOSHomeRealmDiscoveryService(context);
     }
 
     public bool IsRuntimeConfigured => _options.BuildMessage == null || _emailSender.IsConfigured;
@@ -164,6 +167,7 @@ public sealed class SqlOSEmailOtpService
 
         var client = await _adminService.RequireClientAsync(request.ClientId, null, cancellationToken);
         await SqlOSDirectLoginPolicy.EnsureFirstPartyAsync(_adminService, client, httpContext, userId: null, cancellationToken);
+        await SqlOSDirectLoginPolicy.EnsureSsoNotRequiredAsync(_discoveryService, _adminService, client.Id, request.Email, httpContext, userId: null, cancellationToken);
         var trimmedDisplayName = request.DisplayName?.Trim()
             ?? throw new InvalidOperationException("Display name is required.");
         if (string.IsNullOrWhiteSpace(trimmedDisplayName))
@@ -235,6 +239,7 @@ public sealed class SqlOSEmailOtpService
 
         var client = await _adminService.RequireClientAsync(request.ClientId, null, cancellationToken);
         await SqlOSDirectLoginPolicy.EnsureFirstPartyAsync(_adminService, client, httpContext, userId: null, cancellationToken);
+        await SqlOSDirectLoginPolicy.EnsureSsoNotRequiredAsync(_discoveryService, _adminService, client.Id, request.Email, httpContext, userId: null, cancellationToken);
         return await CreateChallengeAsync(
             request.Email,
             authorizationRequestId: null,

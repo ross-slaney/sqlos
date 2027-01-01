@@ -246,6 +246,8 @@ These routes expose the same strongly typed contracts used by `SqlOSAuthService`
 
 The sign-in routes (signup, password, email code, magic link, organization selection, and the MFA challenge completions) return tokens in the response body, so there is no page where a [consent screen](/docs/authserver/consent) could appear. They accept only [first-party clients](/docs/authserver/clients#direct-sign-in-is-first-party-only). Any other client, including DCR and CIMD clients, gets `400` with `{ "error": "invalid_client", "message": "..." }` before SqlOS checks a credential, sends an email, or mints a session, and SqlOS records an `oauth.direct_login.rejected` audit event. Third-party clients use `/authorize`.
 
+The same routes refuse an email address that [home realm discovery](/docs/authserver/home-realm-discovery) routes to SSO, with `400` and `{ "error": "sso_required", "message": "..." }`. See [Direct sign-in follows Require SSO](/docs/authserver/clients#direct-sign-in-follows-require-sso).
+
 | Method and route | JSON request | Success response |
 | --- | --- | --- |
 | `POST /sqlos/auth/signup` | `SqlOSSignupRequest` | `200 SqlOSLoginResult` |
